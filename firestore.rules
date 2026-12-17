@@ -6,9 +6,19 @@ service cloud.firestore {
     // Assumed Data Model
     // ===============================================================
     //
+    // Collection: userProfiles/{userId}
+    // Document ID: {userId} (Firebase Auth UID)
+    // Access: Owner read/write, Admin read, Delete denied
+    // Fields (from src/types/diary.ts -> UserProfile):
+    //   - uid: string (required, immutable, must equal {userId}, 1..128 chars)
+    //   - email: string (required, 0..320 chars)
+    //   - displayName: string (optional, 0..200 chars)
+    //   - photoURL: string (optional, 0..2048 chars)
+    //   - lastActiveAt: string (optional, 0..64 chars)
+    //
     // Collection: users/{userId}/diaryEntries/{entryId}
     // Document ID: {entryId} (client-generated UUID / entry identifier)
-    // Access: Owner-only (authenticated user whose auth.uid == userId)
+    // Access: Owner full CRUD, Admin read (including collectionGroup 'diaryEntries')
     // Fields (from src/types/diary.ts -> WorshipDiaryEntry):
     //   - id: string (required, immutable, must equal {entryId}, 1..128 chars)
     //   - writer: string (optional on partial write, 0..300 chars)
@@ -41,6 +51,37 @@ service cloud.firestore {
     //   - announcement: string (optional on partial write, 0..20000 chars)
     //   - createdAt: string (optional on partial write, immutable once set, ISO 8601 timestamp)
     //   - updatedAt: string (optional on partial write, ISO 8601 timestamp)
+    //   - driveDocId: string (optional, 0..256 chars)
+    //   - ownerUid: string (optional, 0..128 chars; if non-empty must match userId)
+    //   - ownerEmail: string (optional, 0..320 chars)
+    //   - ownerName: string (optional, 0..200 chars)
+    //
+    // Collection: sharedEntries/{shareId} (Share via Gmail)
+    // Document ID: {shareId}
+    // Access: Owner, recipient (matching auth email), or Admin can read/delete;
+    //         Owner can create; Updates denied.
+    // Fields (from src/types/diary.ts -> SharedEntryRecord):
+    //   - id: string (optional, 0..128 chars)
+    //   - entryId: string (optional, 0..128 chars)
+    //   - ownerUid: string (required, must equal auth.uid, 1..128 chars)
+    //   - ownerEmail: string (optional, 0..320 chars)
+    //   - ownerName: string (optional, 0..200 chars)
+    //   - recipientEmail: string (required, 4..200 chars)
+    //   - sharedAt: string (optional, 0..64 chars)
+    //   - entry: WorshipDiaryEntry map (required)
+    //
+    // Collection: sharedLinks/{linkId} (Share via Link)
+    // Document ID: {linkId} (unguessable random token)
+    // Access: Anyone can get by exact linkId; Owner or Admin can list/delete;
+    //         Owner can create/update (ownerUid immutable on update).
+    // Fields (from src/types/diary.ts -> SharedLinkRecord):
+    //   - id: string (optional, 0..128 chars)
+    //   - entryId: string (optional, 0..128 chars)
+    //   - ownerUid: string (required, immutable, must equal auth.uid, 1..128 chars)
+    //   - ownerEmail: string (optional, 0..320 chars)
+    //   - ownerName: string (optional, 0..200 chars)
+    //   - sharedAt: string (optional, 0..64 chars)
+    //   - entry: WorshipDiaryEntry map (required)
     //
     // Note: Parent users/{userId} documents are not created by the app and
     // remain denied by the default-deny rule below.
@@ -53,6 +94,20 @@ service cloud.firestore {
 
     function isAuthenticated() {
       return request.auth != null;
+    }
+
+    function hasAuthEmail() {
+      return isAuthenticated() &&
+             'email' in request.auth.token &&
+             request.auth.token.email != null &&
+             request.auth.token.email is string;
+    }
+
+    function isAdmin() {
+      return request.auth != null && (
+        request.auth.uid == 'Dnerf5WbojRfxh05vrTRsfxdk7M2' ||
+        (hasAuthEmail() && request.auth.token.email.lower() == 'admin11008@gmail.com')
+      );
     }
 
     function isOwner(userId) {
@@ -129,8 +184,30 @@ service cloud.firestore {
     // Domain Validators
     // ===============================================================
 
-    function isValidDiaryEntry(data, entryId) {
+    function isValidUserProfile(data, userId) {
       return hasOnlyAllowedFields(data, [
+               'uid',
+               'email',
+               'displayName',
+               'photoURL',
+               'lastActiveAt'
+             ]) &&
+             'uid' in data &&
+             data.uid is string &&
+             data.uid == userId &&
+             data.uid.size() > 0 &&
+             data.uid.size() <= 128 &&
+             'email' in data &&
+             data.email is string &&
+             data.email.size() <= 320 &&
+             isValidOptionalString(data, 'displayName', 0, 200) &&
+             isValidOptionalString(data, 'photoURL', 0, 2048) &&
+             isValidOptionalString(data, 'lastActiveAt', 0, 64);
+    }
+
+    function isValidDiaryEntryData(data) {
+      return data is map &&
+             hasOnlyAllowedFields(data, [
                'id',
                'writer',
                'presider',
@@ -152,11 +229,14 @@ service cloud.firestore {
                'closingPrayer',
                'announcement',
                'createdAt',
-               'updatedAt'
+               'updatedAt',
+               'driveDocId',
+               'ownerUid',
+               'ownerEmail',
+               'ownerName'
              ]) &&
              'id' in data &&
              data.id is string &&
-             data.id == entryId &&
              data.id.size() > 0 &&
              data.id.size() <= 128 &&
              isValidOptionalString(data, 'writer', 0, 300) &&
@@ -179,7 +259,15 @@ service cloud.firestore {
              isValidOptionalString(data, 'closingPrayer', 0, 300) &&
              isValidOptionalString(data, 'announcement', 0, 20000) &&
              (!('createdAt' in data) || isValidIsoTimestamp(data.createdAt)) &&
-             (!('updatedAt' in data) || isValidIsoTimestamp(data.updatedAt));
+             (!('updatedAt' in data) || isValidIsoTimestamp(data.updatedAt)) &&
+             isValidOptionalString(data, 'driveDocId', 0, 256) &&
+             isValidOptionalString(data, 'ownerUid', 0, 128) &&
+             isValidOptionalString(data, 'ownerEmail', 0, 320) &&
+             isValidOptionalString(data, 'ownerName', 0, 200);
+    }
+
+    function isValidDiaryEntry(data, entryId) {
+      return isValidDiaryEntryData(data) && data.id == entryId;
     }
 
     function diaryImmutableFieldsUnchanged(data, existing) {
@@ -187,18 +275,116 @@ service cloud.firestore {
              (!('createdAt' in existing) || data.createdAt == existing.createdAt);
     }
 
+    function isValidSharedEntry(data) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'entryId',
+               'ownerUid',
+               'ownerEmail',
+               'ownerName',
+               'recipientEmail',
+               'sharedAt',
+               'entry'
+             ]) &&
+             isValidOptionalString(data, 'id', 0, 128) &&
+             isValidOptionalString(data, 'entryId', 0, 128) &&
+             'ownerUid' in data &&
+             data.ownerUid is string &&
+             data.ownerUid == request.auth.uid &&
+             data.ownerUid.size() <= 128 &&
+             isValidOptionalString(data, 'ownerEmail', 0, 320) &&
+             isValidOptionalString(data, 'ownerName', 0, 200) &&
+             'recipientEmail' in data &&
+             data.recipientEmail is string &&
+             data.recipientEmail.size() > 3 &&
+             data.recipientEmail.size() <= 200 &&
+             isValidOptionalString(data, 'sharedAt', 0, 64) &&
+             'entry' in data &&
+             isValidDiaryEntryData(data.entry);
+    }
+
+    function isValidSharedLink(data) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'entryId',
+               'ownerUid',
+               'ownerEmail',
+               'ownerName',
+               'sharedAt',
+               'entry'
+             ]) &&
+             isValidOptionalString(data, 'id', 0, 128) &&
+             isValidOptionalString(data, 'entryId', 0, 128) &&
+             'ownerUid' in data &&
+             data.ownerUid is string &&
+             data.ownerUid == request.auth.uid &&
+             data.ownerUid.size() <= 128 &&
+             isValidOptionalString(data, 'ownerEmail', 0, 320) &&
+             isValidOptionalString(data, 'ownerName', 0, 200) &&
+             isValidOptionalString(data, 'sharedAt', 0, 64) &&
+             'entry' in data &&
+             isValidDiaryEntryData(data.entry);
+    }
+
+    function isSharedEntryParticipantOrAdmin(data) {
+      return isAuthenticated() && (
+        data.ownerUid == request.auth.uid ||
+        (hasAuthEmail() && data.recipientEmail == request.auth.token.email.lower()) ||
+        isAdmin()
+      );
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
 
-    match /users/{userId}/diaryEntries/{entryId} {
-      allow read: if isOwner(userId);
+    match /userProfiles/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
       allow create: if isOwner(userId) &&
-                       isValidDiaryEntry(request.resource.data, entryId);
+                       isValidUserProfile(request.resource.data, userId);
+      allow update: if isOwner(userId) &&
+                       isValidUserProfile(request.resource.data, userId) &&
+                       request.resource.data.uid == resource.data.uid;
+      allow delete: if false;
+    }
+
+    match /users/{userId}/diaryEntries/{entryId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId) &&
+                       isValidDiaryEntry(request.resource.data, entryId) &&
+                       (!('ownerUid' in request.resource.data) ||
+                        request.resource.data.ownerUid == '' ||
+                        request.resource.data.ownerUid == userId);
       allow update: if isOwner(userId) &&
                        isValidDiaryEntry(request.resource.data, entryId) &&
-                       diaryImmutableFieldsUnchanged(request.resource.data, resource.data);
+                       diaryImmutableFieldsUnchanged(request.resource.data, resource.data) &&
+                       (!('ownerUid' in request.resource.data) ||
+                        request.resource.data.ownerUid == '' ||
+                        request.resource.data.ownerUid == userId);
       allow delete: if isOwner(userId);
+    }
+
+    match /{path=**}/diaryEntries/{entryId} {
+      allow read: if isAdmin();
+    }
+
+    match /sharedEntries/{shareId} {
+      allow read: if isSharedEntryParticipantOrAdmin(resource.data);
+      allow create: if isAuthenticated() && isValidSharedEntry(request.resource.data);
+      allow update: if false;
+      allow delete: if isSharedEntryParticipantOrAdmin(resource.data);
+    }
+
+    match /sharedLinks/{linkId} {
+      allow get: if true;
+      allow list: if isAuthenticated() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && isValidSharedLink(request.resource.data);
+      allow update: if isAuthenticated() &&
+                       resource.data.ownerUid == request.auth.uid &&
+                       request.resource.data.ownerUid == resource.data.ownerUid &&
+                       (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
+                       isValidSharedLink(request.resource.data);
+      allow delete: if isAuthenticated() && (resource.data.ownerUid == request.auth.uid || isAdmin());
     }
 
     // Deny all other paths by default

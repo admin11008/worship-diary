@@ -1,8 +1,6 @@
 import { useState } from 'react';
 import {
   CheckCircle2,
-  Cloud,
-  CloudUpload,
   Download,
   KeyRound,
   LogOut,
@@ -24,10 +22,7 @@ interface SettingsPageProps {
   user: User | null;
   entriesCount: number;
   isInstalled: boolean;
-  isDriveConnected: boolean;
   onTriggerInstall: () => void;
-  onOpenDriveSetup: () => void;
-  onSyncAllToDrive: () => Promise<void>;
   onExportJson: () => void;
   onToast: (message: string) => void;
   onProfileUpdated: () => void;
@@ -37,10 +32,7 @@ export function SettingsPage({
   user,
   entriesCount,
   isInstalled,
-  isDriveConnected,
   onTriggerInstall,
-  onOpenDriveSetup,
-  onSyncAllToDrive,
   onExportJson,
   onToast,
   onProfileUpdated,
@@ -54,8 +46,6 @@ export function SettingsPage({
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
-
-  const [syncingDrive, setSyncingDrive] = useState(false);
 
   const hasPasswordProvider = Boolean(
     user?.providerData.some((p) => p.providerId === 'password')
@@ -115,17 +105,6 @@ export function SettingsPage({
       setPasswordSuccess(`Password reset link sent to ${user.email}.`);
     } catch (err) {
       setPasswordError(formatAuthError(err));
-    }
-  };
-
-  const handleBackupDrive = async () => {
-    setSyncingDrive(true);
-    try {
-      await onSyncAllToDrive();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Drive backup failed');
-    } finally {
-      setSyncingDrive(false);
     }
   };
 
@@ -334,41 +313,21 @@ export function SettingsPage({
         )}
       </section>
 
-      {/* Google Drive & Data Backup Card */}
+      {/* Data Backup Card */}
       <section className="card-panel">
         <div className="card-panel-header">
           <div className="title-with-icon">
-            <Cloud size={18} className="accent-icon" />
+            <Download size={18} className="accent-icon" />
             <div>
-              <h3>Google Drive & Diary Backups</h3>
+              <h3>Worship Diary Backups</h3>
               <p className="card-panel-sub">
-                {entriesCount} saved diary {entriesCount === 1 ? 'entry' : 'entries'} •{' '}
-                {isDriveConnected ? 'Google Drive connected' : 'Drive setup available'}
+                {entriesCount} saved diary {entriesCount === 1 ? 'entry' : 'entries'}
               </p>
             </div>
           </div>
         </div>
 
         <div className="hero-actions">
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={onOpenDriveSetup}
-          >
-            <Cloud size={16} />
-            {isDriveConnected ? 'Manage Drive Connection' : 'Connect Google Drive'}
-          </button>
-
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => void handleBackupDrive()}
-            disabled={syncingDrive || entriesCount === 0}
-          >
-            <CloudUpload size={16} />
-            {syncingDrive ? 'Backing up...' : 'Backup Entries to Drive'}
-          </button>
-
           <button
             type="button"
             className="btn-secondary"

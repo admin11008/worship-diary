@@ -16,14 +16,34 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   getFirestore,
+  query,
   setDoc,
+  where,
   type Firestore,
 } from 'firebase/firestore';
-import type { WorshipDiaryEntry } from '../types/diary';
+import type {
+  SharedEntryRecord,
+  SharedLinkRecord,
+  UserProfile,
+  WorshipDiaryEntry,
+} from '../types/diary';
+
+export const ADMIN_EMAIL = 'admin11008@gmail.com';
+export const ADMIN_UID = 'Dnerf5WbojRfxh05vrTRsfxdk7M2';
+
+export function isAdminUser(user: User | null): boolean {
+  if (!user) return false;
+  return (
+    user.uid === ADMIN_UID ||
+    (user.email || '').trim().toLowerCase() === ADMIN_EMAIL
+  );
+}
 
 const firebaseConfig = {
   apiKey: (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined) || '',
@@ -140,12 +160,21 @@ export async function logoutUser(): Promise<void> {
 
 export async function saveDiaryEntryToCloud(
   uid: string,
-  entry: WorshipDiaryEntry
+  entry: WorshipDiaryEntry,
+  ownerEmail?: string | null,
+  ownerName?: string | null
 ): Promise<void> {
   if (!db) return;
-  await setDoc(doc(db, 'users', uid, 'diaryEntries', entry.id), entry, {
-    merge: true,
-  });
+  await setDoc(
+    doc(db, 'users', uid, 'diaryEntries', entry.id),
+    {
+      ...entry,
+      ownerUid: uid,
+      ownerEmail: (ownerEmail || entry.ownerEmail || '').toLowerCase(),
+      ownerName: ownerName || entry.ownerName || '',
+    },
+    { merge: true }
+  );
 }
 
 export async function deleteDiaryEntryFromCloud(
@@ -166,4 +195,130 @@ export async function fetchDiaryEntriesFromCloud(
     items.push(docSnap.data() as WorshipDiaryEntry);
   });
   return items;
+}
+
+export async function upsertUserProfile(user: User): Promise<void> {
+  if (!db) return;
+  const profile: UserProfile = {
+    uid: user.uid,
+    email: (user.email || '').trim().toLowerCase(),
+    displayName: user.displayName || '',
+    photoURL: user.photoURL || '',
+    lastActiveAt: new Date().toISOString(),
+  };
+  await setDoc(doc(db, 'userProfiles', user.uid), profile, { merge: true });
+}
+
+export async function fetchAllUserProfiles(): Promise<UserProfile[]> {
+  if (!db) return [];
+  const snap = await getDocs(collection(db, 'userProfiles'));
+  const list: UserProfile[] = [];
+  snap.forEach((docSnap) => {
+    list.push(docSnap.data() as UserProfile);
+  });
+  return list.sort((a, b) =>
+    (b.lastActiveAt || '').localeCompare(a.lastActiveAt || '')
+  );
+}
+
+export async function fetchAllUsersDiaryEntries(): Promise<WorshipDiaryEntry[]> {
+  if (!db) return [];
+  const snap = await getDocs(collectionGroup(db, 'diaryEntries'));
+  const items: WorshipDiaryEntry[] = [];
+  snap.forEach((docSnap) => {
+    const data = docSnap.data() as WorshipDiaryEntry;
+    const parentUid = docSnap.ref.parent.parent?.id;
+    items.push({
+      ...data,
+      ownerUid: data.ownerUid || parentUid || '',
+    });
+  });
+  return items;
+}
+
+export async function createOrUpdateShareLink(
+  user: User,
+  entry: WorshipDiaryEntry
+): Promise<string> {
+  if (!db) throw new Error('Sign in required to create a share link.');
+  const linkId = `${entry.id}-${user.uid.slice(0, 8)}`;
+  const payload: SharedLinkRecord = {
+    id: linkId,
+    entryId: entry.id,
+    ownerUid: user.uid,
+    ownerEmail: (user.email || '').toLowerCase(),
+    ownerName: user.displayName || user.email || 'Worship Member',
+    sharedAt: new Date().toISOString(),
+    entry,
+  };
+  await setDoc(doc(db, 'sharedLinks', linkId), payload);
+  return linkId;
+}
+
+export async function fetchSharedLink(
+  linkId: string
+): Promise<SharedLinkRecord | null> {
+  if (!db) return null;
+  const snap = await getDoc(doc(db, 'sharedLinks', linkId));
+  return snap.exists() ? (snap.data() as SharedLinkRecord) : null;
+}
+
+export async function shareEntryWithEmails(
+  user: User,
+  entry: WorshipDiaryEntry,
+  recipientEmails: string[]
+): Promise<number> {
+  if (!db) throw new Error('Sign in required to share via Gmail.');
+  const firestore = db;
+  const cleanEmails = Array.from(
+    new Set(
+      recipientEmails
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e.includes('@'))
+    )
+  );
+  if (cleanEmails.length === 0) {
+    throw new Error('Please enter at least one valid Gmail address.');
+  }
+
+  const now = new Date().toISOString();
+  await Promise.all(
+    cleanEmails.map((recipientEmail) => {
+      const shareId = crypto.randomUUID();
+      const record: SharedEntryRecord = {
+        id: shareId,
+        entryId: entry.id,
+        ownerUid: user.uid,
+        ownerEmail: (user.email || '').toLowerCase(),
+        ownerName: user.displayName || user.email || 'Worship Member',
+        recipientEmail,
+        sharedAt: now,
+        entry,
+      };
+      return setDoc(doc(firestore, 'sharedEntries', shareId), record);
+    })
+  );
+
+  return cleanEmails.length;
+}
+
+export async function fetchSharedWithMeEntries(
+  email: string
+): Promise<SharedEntryRecord[]> {
+  if (!db || !email.trim()) return [];
+  const q = query(
+    collection(db, 'sharedEntries'),
+    where('recipientEmail', '==', email.trim().toLowerCase())
+  );
+  const snap = await getDocs(q);
+  const list: SharedEntryRecord[] = [];
+  snap.forEach((docSnap) => {
+    list.push(docSnap.data() as SharedEntryRecord);
+  });
+  return list.sort((a, b) => (b.sharedAt || '').localeCompare(a.sharedAt || ''));
+}
+
+export async function deleteSharedEntry(shareId: string): Promise<void> {
+  if (!db) return;
+  await deleteDoc(doc(db, 'sharedEntries', shareId));
 }

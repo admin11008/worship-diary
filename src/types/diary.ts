@@ -32,6 +32,39 @@ export interface WorshipDiaryEntry {
   announcement: string;
   createdAt: string;
   updatedAt: string;
+  driveDocId?: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  ownerName?: string;
+}
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+  lastActiveAt: string;
+}
+
+export interface SharedEntryRecord {
+  id: string;
+  entryId: string;
+  ownerUid: string;
+  ownerEmail: string;
+  ownerName: string;
+  recipientEmail: string;
+  sharedAt: string;
+  entry: WorshipDiaryEntry;
+}
+
+export interface SharedLinkRecord {
+  id: string;
+  entryId: string;
+  ownerUid: string;
+  ownerEmail: string;
+  ownerName: string;
+  sharedAt: string;
+  entry: WorshipDiaryEntry;
 }
 
 export interface GoogleDriveConfig {

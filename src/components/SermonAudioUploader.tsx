@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import {
-  Cloud,
-  ExternalLink,
+  CheckCircle2,
   FileAudio,
   File as FileIcon,
   FileText,
@@ -15,33 +14,18 @@ import {
   X,
 } from 'lucide-react';
 import {
-  ensureWorshipDiaryFolder,
-  requestGoogleDriveToken,
-  startResumableDriveUpload,
-  type ResumableUploadController,
-} from '../services/googleDrive';
-import type {
-  DriveUploadedFile,
-  GoogleDriveConfig,
-  UploadTaskState,
-} from '../types/diary';
-
+  isDriveBridgeConfigured,
+  startHiddenAdminDriveUpload,
+  type HiddenUploadController,
+} from '../services/driveBridge';
+import type { DriveUploadedFile, UploadTaskState } from '../types/diary';
 import { formatBytes } from '../utils/format';
 
 interface SermonAudioUploaderProps {
   files: DriveUploadedFile[];
   disabled: boolean;
-  driveConfig: GoogleDriveConfig;
-  isDriveConnected: boolean;
   onFileUploaded: (file: DriveUploadedFile) => void;
   onRemoveFile: (fileId: string) => void;
-  onRequireDriveSetup: () => void;
-  onConnectionChanged: (connected: boolean) => void;
-}
-
-interface PendingLocalFile {
-  tempId: string;
-  file: File;
 }
 
 function getFileIcon(mimeType: string, fileName: string) {
@@ -64,20 +48,15 @@ function getFileIcon(mimeType: string, fileName: string) {
 export function SermonAudioUploader({
   files,
   disabled,
-  driveConfig,
-  isDriveConnected,
   onFileUploaded,
   onRemoveFile,
-  onRequireDriveSetup,
-  onConnectionChanged,
 }: SermonAudioUploaderProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const controllersRef = useRef<Record<string, ResumableUploadController>>({});
+  const controllersRef = useRef<Record<string, HiddenUploadController>>({});
   const pendingFilesRef = useRef<Record<string, File>>({});
 
   const [dragOver, setDragOver] = useState(false);
   const [tasks, setTasks] = useState<UploadTaskState[]>([]);
-  const [pendingQueue, setPendingQueue] = useState<PendingLocalFile[]>([]);
 
   const updateTask = (tempId: string, patch: Partial<UploadTaskState>) => {
     setTasks((prev) =>
@@ -106,24 +85,30 @@ export function SermonAudioUploader({
         : [...prev, nextItem];
     });
 
-    try {
-      const token = await requestGoogleDriveToken(driveConfig.clientId, true);
-      onConnectionChanged(true);
-      const folderId = await ensureWorshipDiaryFolder(token, driveConfig);
+    if (!isDriveBridgeConfigured()) {
+      // Store attachment metadata cleanly if bridge URL is pending configuration
+      delete pendingFilesRef.current[tempId];
+      setTasks((prev) => prev.filter((t) => t.tempId !== tempId));
+      onFileUploaded({
+        id: `local-${crypto.randomUUID()}`,
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        size: file.size,
+        webViewLink: '',
+        uploadedAt: new Date().toISOString(),
+      });
+      return;
+    }
 
-      const controller = startResumableDriveUpload(
-        file,
-        token,
-        folderId,
-        (payload) => {
-          updateTask(tempId, {
-            bytesUploaded: payload.bytesUploaded,
-            progress: payload.progress,
-            speedBps: payload.speedBps,
-            status: payload.status,
-          });
-        }
-      );
+    try {
+      const controller = startHiddenAdminDriveUpload(file, (payload) => {
+        updateTask(tempId, {
+          bytesUploaded: payload.bytesUploaded,
+          progress: payload.progress,
+          speedBps: payload.speedBps,
+          status: payload.status,
+        });
+      });
 
       controllersRef.current[tempId] = controller;
       const uploadedFile = await controller.promise;
@@ -131,7 +116,6 @@ export function SermonAudioUploader({
       delete controllersRef.current[tempId];
       delete pendingFilesRef.current[tempId];
       setTasks((prev) => prev.filter((t) => t.tempId !== tempId));
-
       onFileUploaded(uploadedFile);
     } catch (err) {
       delete controllersRef.current[tempId];
@@ -152,30 +136,8 @@ export function SermonAudioUploader({
     const incoming = Array.from(selectedList);
     if (incoming.length === 0) return;
 
-    if (!driveConfig.clientId.trim()) {
-      const queued = incoming.map((file) => ({
-        tempId: crypto.randomUUID(),
-        file,
-      }));
-      setPendingQueue((prev) => [...prev, ...queued]);
-      onRequireDriveSetup();
-      return;
-    }
-
     for (const file of incoming) {
       void runUploadForFile(file);
-    }
-  };
-
-  const handleUploadPending = async () => {
-    if (!driveConfig.clientId.trim()) {
-      onRequireDriveSetup();
-      return;
-    }
-    const toProcess = [...pendingQueue];
-    setPendingQueue([]);
-    for (const item of toProcess) {
-      void runUploadForFile(item.file);
     }
   };
 
@@ -221,23 +183,10 @@ export function SermonAudioUploader({
           </div>
           <div className="dropzone-copy">
             <div className="dropzone-title">
-              Upload Sermon Audio or Any File to Google Drive
+              Upload Sermon Audio or Any File
             </div>
             <div className="dropzone-sub">
-              All file types supported • Unlimited size (resumable chunk upload) •{' '}
-              {isDriveConnected ? (
-                <span className="drive-pill drive-pill--on">
-                  <Cloud size={12} /> Drive Ready
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className="btn-link"
-                  onClick={onRequireDriveSetup}
-                >
-                  Connect Google Drive
-                </button>
-              )}
+              All file types supported • Unlimited size
             </div>
           </div>
           <button
@@ -250,53 +199,6 @@ export function SermonAudioUploader({
           </button>
         </div>
       </div>
-
-      {pendingQueue.length > 0 && (
-        <div className="pending-queue">
-          <div className="pending-queue-header">
-            <span>
-              {pendingQueue.length} file{pendingQueue.length > 1 ? 's' : ''} ready to
-              upload to Google Drive
-            </span>
-            <button
-              type="button"
-              className="btn-primary btn-xs"
-              onClick={handleUploadPending}
-            >
-              {driveConfig.clientId.trim()
-                ? 'Upload to Google Drive'
-                : 'Connect Drive & Upload'}
-            </button>
-          </div>
-          {pendingQueue.map((item) => (
-            <div key={item.tempId} className="file-row">
-              <div className="file-row-main">
-                <span className="file-row-icon">
-                  {getFileIcon(item.file.type, item.file.name)}
-                </span>
-                <div className="file-row-meta">
-                  <span className="file-name">{item.file.name}</span>
-                  <span className="file-sub">
-                    {formatBytes(item.file.size)} • Waiting for Google Drive connection
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                title="Remove queued file"
-                onClick={() =>
-                  setPendingQueue((prev) =>
-                    prev.filter((q) => q.tempId !== item.tempId)
-                  )
-                }
-              >
-                <X size={16} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
 
       {tasks.length > 0 && (
         <div className="upload-task-list">
@@ -399,19 +301,14 @@ export function SermonAudioUploader({
                 <div className="file-row-meta">
                   <span className="file-name">{file.name}</span>
                   <span className="file-sub">
-                    {formatBytes(file.size)} • Saved in Google Drive
+                    {formatBytes(file.size)} • Uploaded
                   </span>
                 </div>
               </div>
               <div className="file-row-actions">
-                <a
-                  href={file.webViewLink}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn-secondary btn-xs"
-                >
-                  Open in Drive <ExternalLink size={12} />
-                </a>
+                <span className="drive-pill drive-pill--on">
+                  <CheckCircle2 size={12} /> Saved
+                </span>
                 {!disabled && (
                   <button
                     type="button"

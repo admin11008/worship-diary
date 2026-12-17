@@ -1,0 +1,271 @@
+import type { DriveUploadedFile, WorshipDiaryEntry } from '../types/diary';
+import type { UploadProgressPayload } from './googleDrive';
+
+const BRIDGE_URL =
+  (import.meta.env.VITE_DRIVE_BRIDGE_URL as string | undefined)?.trim() || '';
+
+const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MiB
+
+export function isDriveBridgeConfigured(): boolean {
+  return Boolean(BRIDGE_URL);
+}
+
+export async function saveDiaryDocToAdminDrive(
+  entry: WorshipDiaryEntry,
+  ownerEmail?: string | null
+): Promise<string | null> {
+  if (!BRIDGE_URL) return null;
+
+  const res = await fetch(BRIDGE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'saveDoc',
+      entry,
+      ownerEmail: ownerEmail || '',
+      existingDocId: entry.driveDocId || '',
+    }),
+  });
+
+  if (!res.ok) return null;
+  const json = (await res.json()) as { ok?: boolean; docId?: string };
+  return json.ok && json.docId ? json.docId : null;
+}
+
+export interface HiddenUploadController {
+  pause: () => void;
+  resume: () => void;
+  cancel: () => void;
+  promise: Promise<DriveUploadedFile>;
+}
+
+function parseRangeEnd(rangeHeader: string | null): number | null {
+  if (!rangeHeader) return null;
+  const match = /bytes=0-(\d+)/.exec(rangeHeader);
+  return match ? Number(match[1]) + 1 : null;
+}
+
+export function startHiddenAdminDriveUpload(
+  file: File,
+  onProgress: (payload: UploadProgressPayload) => void
+): HiddenUploadController {
+  let paused = false;
+  let cancelled = false;
+  let activeXhr: XMLHttpRequest | null = null;
+  let resumeResolver: (() => void) | null = null;
+
+  const waitWhilePaused = () =>
+    new Promise<void>((resolve) => {
+      if (!paused || cancelled) {
+        resolve();
+        return;
+      }
+      resumeResolver = resolve;
+    });
+
+  const promise = (async (): Promise<DriveUploadedFile> => {
+    if (!BRIDGE_URL) {
+      throw new Error('Upload service is not configured yet.');
+    }
+
+    const initRes = await fetch(BRIDGE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'initUpload',
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        fileSize: file.size,
+        origin: window.location.origin,
+      }),
+    });
+
+    if (!initRes.ok) {
+      throw new Error('Could not initialize file upload.');
+    }
+
+    const initJson = (await initRes.json()) as {
+      ok?: boolean;
+      sessionUri?: string;
+      error?: string;
+    };
+
+    if (!initJson.ok || !initJson.sessionUri) {
+      throw new Error(initJson.error || 'Could not initialize file upload.');
+    }
+
+    const sessionUri = initJson.sessionUri;
+
+    if (file.size === 0) {
+      const emptyRes = await fetch(sessionUri, {
+        method: 'PUT',
+        headers: {
+          'Content-Length': '0',
+          'Content-Range': 'bytes */0',
+        },
+      });
+      if (!emptyRes.ok) {
+        throw new Error(`Upload failed (${emptyRes.status})`);
+      }
+      const data = (await emptyRes.json()) as {
+        id: string;
+        name: string;
+        mimeType: string;
+        size?: number | string;
+      };
+      return {
+        id: data.id,
+        name: data.name || file.name,
+        mimeType: data.mimeType || file.type || 'application/octet-stream',
+        size: Number(data.size ?? 0),
+        webViewLink: '',
+        uploadedAt: new Date().toISOString(),
+      };
+    }
+
+    let offset = 0;
+    let retries = 0;
+    const maxRetries = 6;
+    const startedAt = Date.now();
+
+    while (offset < file.size) {
+      if (cancelled) throw new Error('Upload cancelled by user.');
+      if (paused) {
+        onProgress({
+          bytesUploaded: offset,
+          totalBytes: file.size,
+          progress: Math.round((offset / file.size) * 100),
+          speedBps: 0,
+          status: 'paused',
+        });
+        await waitWhilePaused();
+        if (cancelled) throw new Error('Upload cancelled by user.');
+      }
+
+      const end = Math.min(offset + CHUNK_SIZE, file.size);
+      const chunk = file.slice(offset, end);
+
+      try {
+        const result = await new Promise<{
+          done: boolean;
+          nextOffset: number;
+          file?: { id: string; name?: string; mimeType?: string; size?: number | string };
+        }>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          activeXhr = xhr;
+          xhr.open('PUT', sessionUri, true);
+          xhr.setRequestHeader(
+            'Content-Type',
+            file.type || 'application/octet-stream'
+          );
+          xhr.setRequestHeader(
+            'Content-Range',
+            `bytes ${offset}-${end - 1}/${file.size}`
+          );
+
+          xhr.upload.onprogress = (evt) => {
+            if (!evt.lengthComputable) return;
+            const currentBytes = Math.min(offset + evt.loaded, file.size);
+            const elapsedSec = Math.max((Date.now() - startedAt) / 1000, 0.25);
+            onProgress({
+              bytesUploaded: currentBytes,
+              totalBytes: file.size,
+              progress: Math.min(99, Math.round((currentBytes / file.size) * 100)),
+              speedBps: currentBytes / elapsedSec,
+              status: 'uploading',
+            });
+          };
+
+          xhr.onload = () => {
+            activeXhr = null;
+            if (xhr.status === 200 || xhr.status === 201) {
+              const parsed = JSON.parse(xhr.responseText) as {
+                id: string;
+                name?: string;
+                mimeType?: string;
+                size?: number | string;
+              };
+              resolve({ done: true, nextOffset: file.size, file: parsed });
+              return;
+            }
+            if (xhr.status === 308) {
+              const confirmed = parseRangeEnd(xhr.getResponseHeader('Range'));
+              resolve({ done: false, nextOffset: confirmed ?? end });
+              return;
+            }
+            reject(new Error(`HTTP ${xhr.status}`));
+          };
+
+          xhr.onerror = () => {
+            activeXhr = null;
+            reject(new Error('Network error while uploading chunk.'));
+          };
+
+          xhr.onabort = () => {
+            activeXhr = null;
+            reject(new Error(cancelled ? 'ABORT_CANCEL' : 'ABORT_PAUSE'));
+          };
+
+          xhr.send(chunk);
+        });
+
+        retries = 0;
+        if (result.done && result.file) {
+          onProgress({
+            bytesUploaded: file.size,
+            totalBytes: file.size,
+            progress: 100,
+            speedBps: file.size / Math.max((Date.now() - startedAt) / 1000, 0.1),
+            status: 'uploading',
+          });
+          return {
+            id: result.file.id,
+            name: result.file.name || file.name,
+            mimeType: result.file.mimeType || file.type || 'application/octet-stream',
+            size: Number(result.file.size ?? file.size),
+            webViewLink: '',
+            uploadedAt: new Date().toISOString(),
+          };
+        }
+
+        offset = result.nextOffset;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (message === 'ABORT_CANCEL' || cancelled) {
+          throw new Error('Upload cancelled by user.');
+        }
+        if (message === 'ABORT_PAUSE' || paused) {
+          continue;
+        }
+        retries += 1;
+        if (retries > maxRetries) {
+          throw err instanceof Error ? err : new Error(message);
+        }
+        const backoffMs = Math.min(1000 * 2 ** (retries - 1), 16000);
+        await new Promise((r) => setTimeout(r, backoffMs));
+      }
+    }
+
+    throw new Error('Upload ended unexpectedly.');
+  })();
+
+  return {
+    pause: () => {
+      paused = true;
+      activeXhr?.abort();
+    },
+    resume: () => {
+      paused = false;
+      resumeResolver?.();
+      resumeResolver = null;
+    },
+    cancel: () => {
+      cancelled = true;
+      paused = false;
+      resumeResolver?.();
+      resumeResolver = null;
+      activeXhr?.abort();
+    },
+    promise,
+  };
+}

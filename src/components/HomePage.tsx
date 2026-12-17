@@ -2,9 +2,9 @@ import {
   ArrowRight,
   BookOpen,
   Calendar,
-  Cloud,
   Download,
   FilePlus2,
+  Inbox,
   LogIn,
   Settings as SettingsIcon,
   Sparkles,
@@ -17,10 +17,11 @@ import { PrayerHandsIcon } from './PrayerHandsIcon';
 interface HomePageProps {
   user: User | null;
   entries: WorshipDiaryEntry[];
+  sharedCount: number;
   isInstalled: boolean;
-  isDriveConnected: boolean;
   onOpenDiaryNew: () => void;
   onOpenDiaryTab: () => void;
+  onOpenShared: () => void;
   onSelectEntry: (entry: WorshipDiaryEntry) => void;
   onOpenSettings: () => void;
   onOpenAuth: () => void;
@@ -30,10 +31,11 @@ interface HomePageProps {
 export function HomePage({
   user,
   entries,
+  sharedCount,
   isInstalled,
-  isDriveConnected,
   onOpenDiaryNew,
   onOpenDiaryTab,
+  onOpenShared,
   onSelectEntry,
   onOpenSettings,
   onOpenAuth,
@@ -124,12 +126,10 @@ export function HomePage({
         </div>
 
         <div className="stat-card">
-          <div className="stat-label">Cloud & Storage</div>
-          <div className="stat-value stat-value--text">
-            {isDriveConnected ? 'Google Drive Connected' : 'Ready to Connect'}
-          </div>
+          <div className="stat-label">Shared With Me</div>
+          <div className="stat-value">{sharedCount}</div>
           <div className="stat-note">
-            {user ? `Signed in as ${user.email}` : 'Sign in via Settings to sync'}
+            {user ? `Inbox for ${user.email}` : 'Sign in to view shared entries'}
           </div>
         </div>
       </section>
@@ -217,12 +217,12 @@ export function HomePage({
         <button
           type="button"
           className="quick-tile"
-          onClick={onOpenSettings}
+          onClick={onOpenShared}
         >
-          <Cloud size={18} className="accent-icon" />
+          <Inbox size={18} className="accent-icon" />
           <div>
-            <div className="quick-tile-title">Google Drive & Backups</div>
-            <div className="quick-tile-sub">Sermon media storage & JSON export</div>
+            <div className="quick-tile-title">Shared Worship Entries</div>
+            <div className="quick-tile-sub">View entries shared with your Gmail</div>
           </div>
         </button>
       </section>

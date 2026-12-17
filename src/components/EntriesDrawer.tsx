@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Calendar, CloudUpload, Download, Search, Trash2, X } from 'lucide-react';
+import { Calendar, Download, Search, Trash2, X } from 'lucide-react';
 import type { WorshipDiaryEntry } from '../types/diary';
+import { formatReadableDate } from '../utils/format';
 
 interface EntriesDrawerProps {
   open: boolean;
@@ -10,11 +11,8 @@ interface EntriesDrawerProps {
   onClose: () => void;
   onSelectEntry: (entry: WorshipDiaryEntry) => void;
   onDeleteEntry: (id: string) => void;
-  onSyncAllToDrive: () => Promise<void>;
   onExportJson: () => void;
 }
-
-import { formatReadableDate } from '../utils/format';
 
 export function EntriesDrawer({
   open,
@@ -24,13 +22,10 @@ export function EntriesDrawer({
   onClose,
   onSelectEntry,
   onDeleteEntry,
-  onSyncAllToDrive,
   onExportJson,
 }: EntriesDrawerProps) {
   const [query, setQuery] = useState('');
   const [filterClass, setFilterClass] = useState('ALL');
-  const [syncing, setSyncing] = useState(false);
-  const [syncNote, setSyncNote] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -57,19 +52,6 @@ export function EntriesDrawer({
   }, [entries, query, filterClass]);
 
   if (!open) return null;
-
-  const handleSync = async () => {
-    setSyncNote(null);
-    setSyncing(true);
-    try {
-      await onSyncAllToDrive();
-      setSyncNote('All entries backed up to Google Drive.');
-    } catch (err) {
-      setSyncNote(err instanceof Error ? err.message : 'Drive sync failed.');
-    } finally {
-      setSyncing(false);
-    }
-  };
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
@@ -126,16 +108,7 @@ export function EntriesDrawer({
             >
               <Download size={13} /> Export JSON
             </button>
-            <button
-              type="button"
-              className="btn-secondary btn-xs"
-              onClick={() => void handleSync()}
-              disabled={syncing || entries.length === 0}
-            >
-              <CloudUpload size={13} /> {syncing ? 'Syncing...' : 'Backup to Drive'}
-            </button>
           </div>
-          {syncNote && <div className="drawer-note">{syncNote}</div>}
         </div>
 
         <div className="drawer-list">

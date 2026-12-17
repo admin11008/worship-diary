@@ -3,60 +3,61 @@ import {
   BookOpen,
   Calendar,
   Check,
-  Cloud,
   Download,
   FilePlus2,
   FolderOpen,
   Home as HomeIcon,
+  Inbox,
   LogIn,
   Pencil,
   Plus,
   Printer,
   Save,
   Settings as SettingsIcon,
+  Share2,
+  Users,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AuthModal } from './components/AuthModal';
 import { AutoResizeTextarea } from './components/AutoResizeTextarea';
-import { DriveSetupModal } from './components/DriveSetupModal';
 import { EntriesDrawer } from './components/EntriesDrawer';
 import { HomePage } from './components/HomePage';
 import { InstallAppModal } from './components/InstallAppModal';
 import { PrayerHandsIcon } from './components/PrayerHandsIcon';
 import { SermonAudioUploader } from './components/SermonAudioUploader';
 import { SettingsPage } from './components/SettingsPage';
+import { ShareModal } from './components/ShareModal';
+import { SharedEntriesDrawer } from './components/SharedEntriesDrawer';
+import { UsersAdminPage } from './components/UsersAdminPage';
 import { usePwaInstall } from './hooks/usePwaInstall';
+import { saveDiaryDocToAdminDrive } from './services/driveBridge';
 import {
   auth,
   deleteDiaryEntryFromCloud,
+  deleteSharedEntry,
   fetchDiaryEntriesFromCloud,
+  fetchSharedLink,
+  fetchSharedWithMeEntries,
+  isAdminUser,
   isFirebaseConfigured,
   saveDiaryEntryToCloud,
+  upsertUserProfile,
 } from './services/firebase';
 import {
-  clearStoredAccessToken,
-  ensureWorshipDiaryFolder,
-  getStoredAccessToken,
-  requestGoogleDriveToken,
-  syncEntriesBackupToDrive,
-} from './services/googleDrive';
-import {
   loadClassifications,
-  loadDriveConfig,
   loadEntries,
   saveClassifications,
-  saveDriveConfig,
   saveEntries,
 } from './services/storage';
 import {
   createEmptyEntry,
-  type GoogleDriveConfig,
+  type SharedEntryRecord,
   type WorshipDiaryEntry,
 } from './types/diary';
 import { formatReadableDate } from './utils/format';
 import './App.css';
 
-type AppTab = 'home' | 'diary' | 'settings';
+type AppTab = 'home' | 'diary' | 'users' | 'settings';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('diary');
@@ -64,15 +65,14 @@ export function App() {
   const [, setProfileTick] = useState(0);
 
   const [entries, setEntries] = useState<WorshipDiaryEntry[]>(() => loadEntries());
+  const [sharedEntries, setSharedEntries] = useState<SharedEntryRecord[]>([]);
   const [classifications, setClassifications] = useState<string[]>(() =>
     loadClassifications()
-  );
-  const [driveConfig, setDriveConfig] = useState<GoogleDriveConfig>(() =>
-    loadDriveConfig()
   );
 
   const [form, setForm] = useState<WorshipDiaryEntry>(() => createEmptyEntry());
   const [isEditing, setIsEditing] = useState<boolean>(true);
+  const [viewingSharedNotice, setViewingSharedNotice] = useState<string | null>(null);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -80,13 +80,12 @@ export function App() {
   const [newClassificationText, setNewClassificationText] = useState('');
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [driveModalOpen, setDriveModalOpen] = useState(false);
+  const [sharedDrawerOpen, setSharedDrawerOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [isDriveConnected, setIsDriveConnected] = useState<boolean>(() =>
-    Boolean(getStoredAccessToken())
-  );
 
   const pwa = usePwaInstall();
+  const isAdmin = isAdminUser(user);
 
   useEffect(() => {
     saveEntries(entries);
@@ -96,33 +95,60 @@ export function App() {
     saveClassifications(classifications);
   }, [classifications]);
 
+  // Handle ?share=<linkId> shared Worship Diary URL
   useEffect(() => {
-    saveDriveConfig(driveConfig);
-  }, [driveConfig]);
+    const params = new URLSearchParams(window.location.search);
+    const shareId = params.get('share');
+    if (!shareId) return;
+
+    void fetchSharedLink(shareId)
+      .then((record) => {
+        if (!record) return;
+        setForm(record.entry);
+        setIsEditing(false);
+        setHasUnsavedChanges(false);
+        setViewingSharedNotice(
+          `Shared by ${record.ownerName || record.ownerEmail}`
+        );
+        setActiveTab('diary');
+      })
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!auth) return;
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
-      if (firebaseUser) {
-        void fetchDiaryEntriesFromCloud(firebaseUser.uid)
-          .then((cloudEntries) => {
-            if (cloudEntries.length === 0) return;
-            setEntries((localEntries) => {
-              const merged = new Map<string, WorshipDiaryEntry>();
-              for (const item of localEntries) merged.set(item.id, item);
-              for (const item of cloudEntries) {
-                const existing = merged.get(item.id);
-                if (
-                  !existing ||
-                  (item.updatedAt || '').localeCompare(existing.updatedAt || '') > 0
-                ) {
-                  merged.set(item.id, item);
-                }
+      if (!firebaseUser) {
+        setSharedEntries([]);
+        return;
+      }
+
+      void upsertUserProfile(firebaseUser).catch(() => undefined);
+
+      void fetchDiaryEntriesFromCloud(firebaseUser.uid)
+        .then((cloudEntries) => {
+          if (cloudEntries.length === 0) return;
+          setEntries((localEntries) => {
+            const merged = new Map<string, WorshipDiaryEntry>();
+            for (const item of localEntries) merged.set(item.id, item);
+            for (const item of cloudEntries) {
+              const existing = merged.get(item.id);
+              if (
+                !existing ||
+                (item.updatedAt || '').localeCompare(existing.updatedAt || '') > 0
+              ) {
+                merged.set(item.id, item);
               }
-              return Array.from(merged.values());
-            });
-          })
+            }
+            return Array.from(merged.values());
+          });
+        })
+        .catch(() => undefined);
+
+      if (firebaseUser.email) {
+        void fetchSharedWithMeEntries(firebaseUser.email)
+          .then(setSharedEntries)
           .catch(() => undefined);
       }
     });
@@ -179,6 +205,9 @@ export function App() {
     const recordToSave: WorshipDiaryEntry = {
       ...form,
       updatedAt: now,
+      ownerUid: user?.uid || form.ownerUid,
+      ownerEmail: (user?.email || form.ownerEmail || '').toLowerCase(),
+      ownerName: user?.displayName || form.ownerName || '',
     };
 
     setEntries((prev) => {
@@ -192,17 +221,44 @@ export function App() {
     });
 
     if (user) {
-      void saveDiaryEntryToCloud(user.uid, recordToSave).catch(() => undefined);
+      void saveDiaryEntryToCloud(
+        user.uid,
+        recordToSave,
+        user.email,
+        user.displayName
+      ).catch(() => undefined);
     }
+
+    // Silently sync formatted Google Doc (0.3" margins) to admin Drive Worship Diary/Docs
+    void saveDiaryDocToAdminDrive(recordToSave, user?.email)
+      .then((docId) => {
+        if (!docId || docId === recordToSave.driveDocId) return;
+        const withDocId = { ...recordToSave, driveDocId: docId };
+        setForm(withDocId);
+        setEntries((prev) =>
+          prev.map((item) => (item.id === withDocId.id ? withDocId : item))
+        );
+        if (user) {
+          void saveDiaryEntryToCloud(
+            user.uid,
+            withDocId,
+            user.email,
+            user.displayName
+          ).catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
 
     setForm(recordToSave);
     setIsEditing(false);
+    setViewingSharedNotice(null);
     setHasUnsavedChanges(false);
     showToast('Worship Diary saved');
   };
 
   const handleEdit = () => {
     setIsEditing(true);
+    setViewingSharedNotice(null);
     showToast('Edit mode enabled');
   };
 
@@ -217,6 +273,7 @@ export function App() {
     fresh.classification = classifications[0] || fresh.classification;
     setForm(fresh);
     setIsEditing(true);
+    setViewingSharedNotice(null);
     setHasUnsavedChanges(false);
     setAddingClassification(false);
     setActiveTab('diary');
@@ -233,9 +290,10 @@ export function App() {
     setAddingClassification(false);
   };
 
-  const handleSelectEntry = (entry: WorshipDiaryEntry) => {
+  const handleSelectEntry = (entry: WorshipDiaryEntry, notice?: string) => {
     setForm(entry);
     setIsEditing(false);
+    setViewingSharedNotice(notice || null);
     setHasUnsavedChanges(false);
     setAddingClassification(false);
     setActiveTab('diary');
@@ -257,38 +315,10 @@ export function App() {
     showToast('Entry deleted');
   };
 
-  const handleSaveAndConnectDrive = async (nextConfig: GoogleDriveConfig) => {
-    const token = await requestGoogleDriveToken(nextConfig.clientId, true);
-    const folderId = await ensureWorshipDiaryFolder(token, nextConfig);
-    const updatedConfig: GoogleDriveConfig = {
-      ...nextConfig,
-      folderId,
-    };
-    setDriveConfig(updatedConfig);
-    setIsDriveConnected(true);
-    showToast('Google Drive connected');
-  };
-
-  const handleDisconnectDrive = () => {
-    clearStoredAccessToken();
-    setIsDriveConnected(false);
-    showToast('Disconnected from Google Drive');
-  };
-
-  const handleSyncAllToDrive = async () => {
-    if (!driveConfig.clientId.trim()) {
-      setDriveModalOpen(true);
-      throw new Error('Please connect Google Drive first.');
-    }
-    const token = await requestGoogleDriveToken(driveConfig.clientId, true);
-    setIsDriveConnected(true);
-    const folderId = await ensureWorshipDiaryFolder(token, driveConfig);
-    await syncEntriesBackupToDrive(
-      token,
-      folderId,
-      JSON.stringify(entries, null, 2)
-    );
-    showToast('Backed up all entries to Google Drive');
+  const handleDeleteShared = (shareId: string) => {
+    setSharedEntries((prev) => prev.filter((item) => item.id !== shareId));
+    void deleteSharedEntry(shareId).catch(() => undefined);
+    showToast('Removed from Shared');
   };
 
   const handleExportJson = () => {
@@ -303,6 +333,8 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  const resolvedTab: AppTab = activeTab === 'users' && !isAdmin ? 'diary' : activeTab;
+
   return (
     <div className="app-shell">
       {/* Main App Header */}
@@ -315,12 +347,14 @@ export function App() {
             <div>
               <h1 className="brand-title">Worship</h1>
               <p className="brand-status">
-                {activeTab === 'diary'
+                {resolvedTab === 'diary'
                   ? `${isExistingEntry ? 'Saved' : 'New'} • ${formatReadableDate(
                       form.date
                     )}${hasUnsavedChanges ? ' • Unsaved' : ''}`
-                  : activeTab === 'home'
+                  : resolvedTab === 'home'
                   ? 'Ministry Home'
+                  : resolvedTab === 'users'
+                  ? 'Admin Users'
                   : 'App Settings'}
               </p>
             </div>
@@ -330,21 +364,30 @@ export function App() {
           <nav className="desktop-nav" aria-label="Primary navigation">
             <button
               type="button"
-              className={`nav-tab ${activeTab === 'home' ? 'nav-tab--active' : ''}`}
+              className={`nav-tab ${resolvedTab === 'home' ? 'nav-tab--active' : ''}`}
               onClick={() => setActiveTab('home')}
             >
               <HomeIcon size={16} /> Home
             </button>
             <button
               type="button"
-              className={`nav-tab ${activeTab === 'diary' ? 'nav-tab--active' : ''}`}
+              className={`nav-tab ${resolvedTab === 'diary' ? 'nav-tab--active' : ''}`}
               onClick={() => setActiveTab('diary')}
             >
               <BookOpen size={16} /> Diary
             </button>
+            {isAdmin && (
+              <button
+                type="button"
+                className={`nav-tab ${resolvedTab === 'users' ? 'nav-tab--active' : ''}`}
+                onClick={() => setActiveTab('users')}
+              >
+                <Users size={16} /> Users
+              </button>
+            )}
             <button
               type="button"
-              className={`nav-tab ${activeTab === 'settings' ? 'nav-tab--active' : ''}`}
+              className={`nav-tab ${resolvedTab === 'settings' ? 'nav-tab--active' : ''}`}
               onClick={() => setActiveTab('settings')}
             >
               <SettingsIcon size={16} /> Settings
@@ -394,7 +437,7 @@ export function App() {
         </div>
 
         {/* Diary Page Top Action Bar (Save & Edit buttons at the top) */}
-        {activeTab === 'diary' && (
+        {resolvedTab === 'diary' && (
           <div className="diary-toolbar-wrap">
             <div className="diary-toolbar">
               <div className="diary-toolbar-left">
@@ -452,26 +495,35 @@ export function App() {
 
                 <button
                   type="button"
-                  className={`btn-secondary ${
-                    isDriveConnected ? 'btn-drive--connected' : ''
-                  }`}
-                  onClick={() => setDriveModalOpen(true)}
-                  title="Google Drive setup & connection"
+                  className="btn-secondary"
+                  onClick={() => setSharedDrawerOpen(true)}
+                  title="Entries shared with your Gmail"
                 >
-                  <Cloud size={15} />
-                  <span className="hide-sm">
-                    {isDriveConnected ? 'Drive Ready' : 'Drive'}
-                  </span>
+                  <Inbox size={15} />
+                  <span className="hide-sm">Shared</span>
+                  {sharedEntries.length > 0 && (
+                    <span className="count-pill">{sharedEntries.length}</span>
+                  )}
                 </button>
 
                 <button
                   type="button"
-                  className="icon-btn"
-                  onClick={() => window.print()}
-                  title="Print Worship Diary"
-                  aria-label="Print Worship Diary"
+                  className="btn-secondary"
+                  onClick={() => setShareModalOpen(true)}
+                  title="Share link or via Gmail"
                 >
-                  <Printer size={16} />
+                  <Share2 size={15} />
+                  <span className="hide-sm">Share</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => window.print()}
+                  title="Print or Save PDF (0.3 borders)"
+                >
+                  <Printer size={15} />
+                  <span className="hide-sm">PDF</span>
                 </button>
               </div>
             </div>
@@ -487,398 +539,436 @@ export function App() {
 
       {/* Main Content Area */}
       <main className="page-container">
-        {activeTab === 'home' && (
+        {resolvedTab === 'home' && (
           <HomePage
             user={user}
             entries={entries}
+            sharedCount={sharedEntries.length}
             isInstalled={pwa.isInstalled}
-            isDriveConnected={isDriveConnected}
             onOpenDiaryNew={handleNewEntry}
             onOpenDiaryTab={() => setActiveTab('diary')}
-            onSelectEntry={handleSelectEntry}
+            onOpenShared={() => setSharedDrawerOpen(true)}
+            onSelectEntry={(entry) => handleSelectEntry(entry)}
             onOpenSettings={() => setActiveTab('settings')}
             onOpenAuth={() => setAuthModalOpen(true)}
             onTriggerInstall={() => void pwa.triggerInstall()}
           />
         )}
 
-        {activeTab === 'diary' && (
-          <form
-            className={`diary-sheet ${!isEditing ? 'diary-sheet--locked' : ''}`}
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleSave();
-            }}
-          >
-            {/* Section 1: Writer | Presider | Overseer/Worship Leader */}
-            <section className="form-section">
-              <div className="grid-3">
-                <label className="field-block">
-                  <span className="field-label">Writer</span>
-                  <input
-                    type="text"
-                    className="field-input"
-                    placeholder="Enter Writer name"
-                    value={form.writer}
-                    disabled={!isEditing}
-                    onChange={(e) => updateField('writer', e.target.value)}
-                  />
-                </label>
-
-                <label className="field-block">
-                  <span className="field-label">Presider</span>
-                  <input
-                    type="text"
-                    className="field-input"
-                    placeholder="Enter Presider name"
-                    value={form.presider}
-                    disabled={!isEditing}
-                    onChange={(e) => updateField('presider', e.target.value)}
-                  />
-                </label>
-
-                <label className="field-block">
-                  <span className="field-label">Overseer / Worship Leader</span>
-                  <input
-                    type="text"
-                    className="field-input"
-                    placeholder="Enter Leader name"
-                    value={form.overseer}
-                    disabled={!isEditing}
-                    onChange={(e) => updateField('overseer', e.target.value)}
-                  />
-                </label>
+        {resolvedTab === 'diary' && (
+          <>
+            {viewingSharedNotice && (
+              <div className="shared-view-banner no-print">
+                <span>
+                  <Inbox size={15} /> Viewing {viewingSharedNotice}
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary btn-xs"
+                  onClick={() => {
+                    const copyEntry: WorshipDiaryEntry = {
+                      ...form,
+                      id: crypto.randomUUID(),
+                      driveDocId: undefined,
+                      createdAt: new Date().toISOString(),
+                      updatedAt: new Date().toISOString(),
+                    };
+                    setForm(copyEntry);
+                    setViewingSharedNotice(null);
+                    setIsEditing(true);
+                    setHasUnsavedChanges(true);
+                    showToast('Copied into your editable Diary');
+                  }}
+                >
+                  Save Copy to My Diary
+                </button>
               </div>
-            </section>
+            )}
 
-            <hr className="section-divider" />
+            <form
+              className={`diary-sheet ${!isEditing ? 'diary-sheet--locked' : ''}`}
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSave();
+              }}
+            >
+              {/* Section 1: Writer | Presider | Overseer/Worship Leader */}
+              <section className="form-section">
+                <div className="grid-3">
+                  <label className="field-block">
+                    <span className="field-label">Writer</span>
+                    <input
+                      type="text"
+                      className="field-input"
+                      placeholder="Enter Writer name"
+                      value={form.writer}
+                      disabled={!isEditing}
+                      onChange={(e) => updateField('writer', e.target.value)}
+                    />
+                  </label>
 
-            {/* Section 2: Worship Classification (Select + Add) | Date (Date Month Year) */}
-            <section className="form-section">
-              <div className="grid-2">
-                <div className="field-block">
-                  <div className="label-row">
-                    <span className="field-label">Worship Classification</span>
-                    {isEditing && (
-                      <button
-                        type="button"
-                        className="btn-link-sm"
-                        onClick={() => setAddingClassification((v) => !v)}
+                  <label className="field-block">
+                    <span className="field-label">Presider</span>
+                    <input
+                      type="text"
+                      className="field-input"
+                      placeholder="Enter Presider name"
+                      value={form.presider}
+                      disabled={!isEditing}
+                      onChange={(e) => updateField('presider', e.target.value)}
+                    />
+                  </label>
+
+                  <label className="field-block">
+                    <span className="field-label">Overseer / Worship Leader</span>
+                    <input
+                      type="text"
+                      className="field-input"
+                      placeholder="Enter Leader name"
+                      value={form.overseer}
+                      disabled={!isEditing}
+                      onChange={(e) => updateField('overseer', e.target.value)}
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <hr className="section-divider" />
+
+              {/* Section 2: Worship Classification (Select + Add) | Date (Date Month Year) */}
+              <section className="form-section">
+                <div className="grid-2">
+                  <div className="field-block">
+                    <div className="label-row">
+                      <span className="field-label">Worship Classification</span>
+                      {isEditing && (
+                        <button
+                          type="button"
+                          className="btn-link-sm no-print"
+                          onClick={() => setAddingClassification((v) => !v)}
+                        >
+                          <Plus size={13} /> {addingClassification ? 'Cancel' : 'Add'}
+                        </button>
+                      )}
+                    </div>
+
+                    {addingClassification ? (
+                      <div className="inline-add-row">
+                        <input
+                          type="text"
+                          className="field-input"
+                          placeholder="New classification name..."
+                          value={newClassificationText}
+                          onChange={(e) => setNewClassificationText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddClassification();
+                            }
+                          }}
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm"
+                          onClick={handleAddClassification}
+                        >
+                          Add
+                        </button>
+                      </div>
+                    ) : (
+                      <select
+                        className="field-input"
+                        value={form.classification}
+                        disabled={!isEditing}
+                        onChange={(e) => updateField('classification', e.target.value)}
                       >
-                        <Plus size={13} /> {addingClassification ? 'Cancel' : 'Add'}
-                      </button>
+                        {classifications.map((cls) => (
+                          <option key={cls} value={cls}>
+                            {cls}
+                          </option>
+                        ))}
+                      </select>
                     )}
                   </div>
 
-                  {addingClassification ? (
-                    <div className="inline-add-row">
-                      <input
-                        type="text"
-                        className="field-input"
-                        placeholder="New classification name..."
-                        value={newClassificationText}
-                        onChange={(e) => setNewClassificationText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleAddClassification();
-                          }
-                        }}
-                        autoFocus
-                      />
-                      <button
-                        type="button"
-                        className="btn-primary btn-sm"
-                        onClick={handleAddClassification}
-                      >
-                        Add
-                      </button>
+                  <label className="field-block">
+                    <div className="label-row">
+                      <span className="field-label">Date (Date Month Year)</span>
+                      <span className="date-preview">
+                        <Calendar size={13} /> {formatReadableDate(form.date)}
+                      </span>
                     </div>
-                  ) : (
-                    <select
+                    <input
+                      type="date"
                       className="field-input"
-                      value={form.classification}
+                      value={form.date}
                       disabled={!isEditing}
-                      onChange={(e) => updateField('classification', e.target.value)}
-                    >
-                      {classifications.map((cls) => (
-                        <option key={cls} value={cls}>
-                          {cls}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                      onChange={(e) => updateField('date', e.target.value)}
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <hr className="section-divider" />
+
+              {/* Section 3: Preparation Song (4 Number Boxes) */}
+              <section className="form-section">
+                <div className="field-block">
+                  <span className="field-label">Preparation Song</span>
+                  <div className="prep-song-grid">
+                    {([0, 1, 2, 3] as const).map((idx) => (
+                      <div key={idx} className="song-box-wrap">
+                        <span className="song-box-num">{idx + 1}</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          className="field-input song-number-input"
+                          placeholder="No."
+                          aria-label={`Preparation Song ${idx + 1}`}
+                          value={form.preparationSongs[idx]}
+                          disabled={!isEditing}
+                          onChange={(e) => updatePreparationSong(idx, e.target.value)}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              <hr className="section-divider" />
+
+              {/* Section 4: Standing Song | Prayer */}
+              <section className="form-section">
+                <div className="grid-2">
+                  <label className="field-block">
+                    <span className="field-label">Standing Song</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      className="field-input"
+                      placeholder="Song number"
+                      value={form.standingSong}
+                      disabled={!isEditing}
+                      onChange={(e) => updateField('standingSong', e.target.value)}
+                    />
+                  </label>
+
+                  <label className="field-block">
+                    <span className="field-label">Prayer</span>
+                    <input
+                      type="text"
+                      className="field-input"
+                      placeholder="Enter Prayer name"
+                      value={form.standingPrayer}
+                      disabled={!isEditing}
+                      onChange={(e) => updateField('standingPrayer', e.target.value)}
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <hr className="section-divider" />
+
+              {/* Section 5: Thanks Song | Prayer */}
+              <section className="form-section">
+                <div className="grid-2">
+                  <label className="field-block">
+                    <span className="field-label">Thanks Song</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      className="field-input"
+                      placeholder="Song number"
+                      value={form.thanksSong}
+                      disabled={!isEditing}
+                      onChange={(e) => updateField('thanksSong', e.target.value)}
+                    />
+                  </label>
+
+                  <label className="field-block">
+                    <span className="field-label">Prayer</span>
+                    <input
+                      type="text"
+                      className="field-input"
+                      placeholder="Enter Prayer name"
+                      value={form.thanksPrayer}
+                      disabled={!isEditing}
+                      onChange={(e) => updateField('thanksPrayer', e.target.value)}
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <hr className="section-divider" />
+
+              {/* Section 6: Choir Song | Manager | Members List */}
+              <section className="form-section stack-gap">
+                <div className="grid-2">
+                  <label className="field-block">
+                    <span className="field-label">Choir Song</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      className="field-input"
+                      placeholder="Song number or title"
+                      value={form.choirSong}
+                      disabled={!isEditing}
+                      onChange={(e) => updateField('choirSong', e.target.value)}
+                    />
+                  </label>
+
+                  <label className="field-block">
+                    <span className="field-label">Manager</span>
+                    <input
+                      type="text"
+                      className="field-input"
+                      placeholder="Enter Manager name"
+                      value={form.manager}
+                      disabled={!isEditing}
+                      onChange={(e) => updateField('manager', e.target.value)}
+                    />
+                  </label>
                 </div>
 
                 <label className="field-block">
                   <div className="label-row">
-                    <span className="field-label">Date (Date Month Year)</span>
-                    <span className="date-preview">
-                      <Calendar size={13} /> {formatReadableDate(form.date)}
-                    </span>
+                    <span className="field-label">Members List</span>
+                    {membersCount > 0 && (
+                      <span className="meta-pill">
+                        {membersCount} {membersCount === 1 ? 'member' : 'members'}
+                      </span>
+                    )}
                   </div>
-                  <input
-                    type="date"
-                    className="field-input"
-                    value={form.date}
+                  <AutoResizeTextarea
+                    placeholder="Write choir members' names (separated by commas or new lines)..."
+                    value={form.membersList}
                     disabled={!isEditing}
-                    onChange={(e) => updateField('date', e.target.value)}
+                    onChange={(e) => updateField('membersList', e.target.value)}
                   />
                 </label>
-              </div>
-            </section>
+              </section>
 
-            <hr className="section-divider" />
+              <hr className="section-divider" />
 
-            {/* Section 3: Preparation Song (4 Number Boxes) */}
-            <section className="form-section">
-              <div className="field-block">
-                <span className="field-label">Preparation Song</span>
-                <div className="prep-song-grid">
-                  {([0, 1, 2, 3] as const).map((idx) => (
-                    <div key={idx} className="song-box-wrap">
-                      <span className="song-box-num">{idx + 1}</span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        className="field-input song-number-input"
-                        placeholder="No."
-                        aria-label={`Preparation Song ${idx + 1}`}
-                        value={form.preparationSongs[idx]}
-                        disabled={!isEditing}
-                        onChange={(e) => updatePreparationSong(idx, e.target.value)}
-                      />
-                    </div>
-                  ))}
+              {/* Section 7: Sermon Title | Sermon Content | Sermon Audio */}
+              <section className="form-section stack-gap">
+                <label className="field-block">
+                  <span className="field-label">Sermon Title</span>
+                  <input
+                    type="text"
+                    className="field-input field-input--wide-title"
+                    placeholder="Enter Sermon Title"
+                    value={form.sermonTitle}
+                    disabled={!isEditing}
+                    onChange={(e) => updateField('sermonTitle', e.target.value)}
+                  />
+                </label>
+
+                <label className="field-block">
+                  <span className="field-label">Sermon Content</span>
+                  <AutoResizeTextarea
+                    placeholder="Start writing sermon notes... box expands automatically as you write."
+                    value={form.sermonContent}
+                    disabled={!isEditing}
+                    onChange={(e) => updateField('sermonContent', e.target.value)}
+                  />
+                </label>
+
+                <div className="field-block">
+                  <span className="field-label">Sermon Audio</span>
+                  <SermonAudioUploader
+                    files={form.sermonFiles}
+                    disabled={!isEditing}
+                    onFileUploaded={(uploaded) => {
+                      setForm((prev) => ({
+                        ...prev,
+                        sermonFiles: [...prev.sermonFiles, uploaded],
+                      }));
+                      setHasUnsavedChanges(true);
+                    }}
+                    onRemoveFile={(fileId) => {
+                      setForm((prev) => ({
+                        ...prev,
+                        sermonFiles: prev.sermonFiles.filter((f) => f.id !== fileId),
+                      }));
+                      setHasUnsavedChanges(true);
+                    }}
+                  />
                 </div>
-              </div>
-            </section>
+              </section>
 
-            <hr className="section-divider" />
+              <hr className="section-divider" />
 
-            {/* Section 4: Standing Song | Prayer */}
-            <section className="form-section">
-              <div className="grid-2">
-                <label className="field-block">
-                  <span className="field-label">Standing Song</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    className="field-input"
-                    placeholder="Song number"
-                    value={form.standingSong}
-                    disabled={!isEditing}
-                    onChange={(e) => updateField('standingSong', e.target.value)}
-                  />
-                </label>
+              {/* Section 8: Closing Song | Closing Prayer */}
+              <section className="form-section">
+                <div className="grid-2">
+                  <label className="field-block">
+                    <span className="field-label">Closing Song</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      className="field-input"
+                      placeholder="Song number"
+                      value={form.closingSong}
+                      disabled={!isEditing}
+                      onChange={(e) => updateField('closingSong', e.target.value)}
+                    />
+                  </label>
 
-                <label className="field-block">
-                  <span className="field-label">Prayer</span>
-                  <input
-                    type="text"
-                    className="field-input"
-                    placeholder="Enter Prayer name"
-                    value={form.standingPrayer}
-                    disabled={!isEditing}
-                    onChange={(e) => updateField('standingPrayer', e.target.value)}
-                  />
-                </label>
-              </div>
-            </section>
-
-            <hr className="section-divider" />
-
-            {/* Section 5: Thanks Song | Prayer */}
-            <section className="form-section">
-              <div className="grid-2">
-                <label className="field-block">
-                  <span className="field-label">Thanks Song</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    className="field-input"
-                    placeholder="Song number"
-                    value={form.thanksSong}
-                    disabled={!isEditing}
-                    onChange={(e) => updateField('thanksSong', e.target.value)}
-                  />
-                </label>
-
-                <label className="field-block">
-                  <span className="field-label">Prayer</span>
-                  <input
-                    type="text"
-                    className="field-input"
-                    placeholder="Enter Prayer name"
-                    value={form.thanksPrayer}
-                    disabled={!isEditing}
-                    onChange={(e) => updateField('thanksPrayer', e.target.value)}
-                  />
-                </label>
-              </div>
-            </section>
-
-            <hr className="section-divider" />
-
-            {/* Section 6: Choir Song | Manager | Members List */}
-            <section className="form-section stack-gap">
-              <div className="grid-2">
-                <label className="field-block">
-                  <span className="field-label">Choir Song</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    className="field-input"
-                    placeholder="Song number or title"
-                    value={form.choirSong}
-                    disabled={!isEditing}
-                    onChange={(e) => updateField('choirSong', e.target.value)}
-                  />
-                </label>
-
-                <label className="field-block">
-                  <span className="field-label">Manager</span>
-                  <input
-                    type="text"
-                    className="field-input"
-                    placeholder="Enter Manager name"
-                    value={form.manager}
-                    disabled={!isEditing}
-                    onChange={(e) => updateField('manager', e.target.value)}
-                  />
-                </label>
-              </div>
-
-              <label className="field-block">
-                <div className="label-row">
-                  <span className="field-label">Members List</span>
-                  {membersCount > 0 && (
-                    <span className="meta-pill">
-                      {membersCount} {membersCount === 1 ? 'member' : 'members'}
-                    </span>
-                  )}
+                  <label className="field-block">
+                    <span className="field-label">Closing Prayer</span>
+                    <input
+                      type="text"
+                      className="field-input"
+                      placeholder="Enter Closing Prayer name"
+                      value={form.closingPrayer}
+                      disabled={!isEditing}
+                      onChange={(e) => updateField('closingPrayer', e.target.value)}
+                    />
+                  </label>
                 </div>
-                <AutoResizeTextarea
-                  placeholder="Write choir members' names (separated by commas or new lines)..."
-                  value={form.membersList}
-                  disabled={!isEditing}
-                  onChange={(e) => updateField('membersList', e.target.value)}
-                />
-              </label>
-            </section>
+              </section>
 
-            <hr className="section-divider" />
+              <hr className="section-divider" />
 
-            {/* Section 7: Sermon Title | Sermon Content | Sermon Audio */}
-            <section className="form-section stack-gap">
-              <label className="field-block">
-                <span className="field-label">Sermon Title</span>
-                <input
-                  type="text"
-                  className="field-input field-input--wide-title"
-                  placeholder="Enter Sermon Title"
-                  value={form.sermonTitle}
-                  disabled={!isEditing}
-                  onChange={(e) => updateField('sermonTitle', e.target.value)}
-                />
-              </label>
-
-              <label className="field-block">
-                <span className="field-label">Sermon Content</span>
-                <AutoResizeTextarea
-                  placeholder="Start writing sermon notes... box expands automatically as you write."
-                  value={form.sermonContent}
-                  disabled={!isEditing}
-                  onChange={(e) => updateField('sermonContent', e.target.value)}
-                />
-              </label>
-
-              <div className="field-block">
-                <span className="field-label">Sermon Audio (Google Drive)</span>
-                <SermonAudioUploader
-                  files={form.sermonFiles}
-                  disabled={!isEditing}
-                  driveConfig={driveConfig}
-                  isDriveConnected={isDriveConnected}
-                  onFileUploaded={(uploaded) => {
-                    setForm((prev) => ({
-                      ...prev,
-                      sermonFiles: [...prev.sermonFiles, uploaded],
-                    }));
-                    setHasUnsavedChanges(true);
-                  }}
-                  onRemoveFile={(fileId) => {
-                    setForm((prev) => ({
-                      ...prev,
-                      sermonFiles: prev.sermonFiles.filter((f) => f.id !== fileId),
-                    }));
-                    setHasUnsavedChanges(true);
-                  }}
-                  onRequireDriveSetup={() => setDriveModalOpen(true)}
-                  onConnectionChanged={setIsDriveConnected}
-                />
-              </div>
-            </section>
-
-            <hr className="section-divider" />
-
-            {/* Section 8: Closing Song | Closing Prayer */}
-            <section className="form-section">
-              <div className="grid-2">
+              {/* Section 9: Announcement */}
+              <section className="form-section">
                 <label className="field-block">
-                  <span className="field-label">Closing Song</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    className="field-input"
-                    placeholder="Song number"
-                    value={form.closingSong}
+                  <span className="field-label">Announcement</span>
+                  <AutoResizeTextarea
+                    placeholder="Write announcements... box expands automatically to show full text."
+                    value={form.announcement}
                     disabled={!isEditing}
-                    onChange={(e) => updateField('closingSong', e.target.value)}
+                    onChange={(e) => updateField('announcement', e.target.value)}
                   />
                 </label>
-
-                <label className="field-block">
-                  <span className="field-label">Closing Prayer</span>
-                  <input
-                    type="text"
-                    className="field-input"
-                    placeholder="Enter Closing Prayer name"
-                    value={form.closingPrayer}
-                    disabled={!isEditing}
-                    onChange={(e) => updateField('closingPrayer', e.target.value)}
-                  />
-                </label>
-              </div>
-            </section>
-
-            <hr className="section-divider" />
-
-            {/* Section 9: Announcement */}
-            <section className="form-section">
-              <label className="field-block">
-                <span className="field-label">Announcement</span>
-                <AutoResizeTextarea
-                  placeholder="Write announcements... box expands automatically to show full text."
-                  value={form.announcement}
-                  disabled={!isEditing}
-                  onChange={(e) => updateField('announcement', e.target.value)}
-                />
-              </label>
-            </section>
-          </form>
+              </section>
+            </form>
+          </>
         )}
 
-        {activeTab === 'settings' && (
+        {resolvedTab === 'users' && isAdmin && user && (
+          <UsersAdminPage
+            currentUser={user}
+            onInspectEntry={(entry) =>
+              handleSelectEntry(
+                entry,
+                entry.ownerEmail
+                  ? `Entry by ${entry.ownerName || entry.ownerEmail}`
+                  : 'User Entry'
+              )
+            }
+          />
+        )}
+
+        {resolvedTab === 'settings' && (
           <SettingsPage
             key={user?.uid ?? 'guest'}
             user={user}
             entriesCount={entries.length}
             isInstalled={pwa.isInstalled}
-            isDriveConnected={isDriveConnected}
             onTriggerInstall={() => void pwa.triggerInstall()}
-            onOpenDriveSetup={() => setDriveModalOpen(true)}
-            onSyncAllToDrive={handleSyncAllToDrive}
             onExportJson={handleExportJson}
             onToast={showToast}
             onProfileUpdated={() => setProfileTick((n) => n + 1)}
@@ -887,10 +977,15 @@ export function App() {
       </main>
 
       {/* Mobile App-style Bottom Tab Bar */}
-      <nav className="mobile-bottom-nav no-print" aria-label="Mobile navigation">
+      <nav
+        className={`mobile-bottom-nav no-print ${
+          isAdmin ? 'mobile-bottom-nav--4' : ''
+        }`}
+        aria-label="Mobile navigation"
+      >
         <button
           type="button"
-          className={`mobile-tab ${activeTab === 'home' ? 'mobile-tab--active' : ''}`}
+          className={`mobile-tab ${resolvedTab === 'home' ? 'mobile-tab--active' : ''}`}
           onClick={() => setActiveTab('home')}
         >
           <HomeIcon size={20} />
@@ -899,16 +994,27 @@ export function App() {
 
         <button
           type="button"
-          className={`mobile-tab ${activeTab === 'diary' ? 'mobile-tab--active' : ''}`}
+          className={`mobile-tab ${resolvedTab === 'diary' ? 'mobile-tab--active' : ''}`}
           onClick={() => setActiveTab('diary')}
         >
           <BookOpen size={20} />
           <span>Diary</span>
         </button>
 
+        {isAdmin && (
+          <button
+            type="button"
+            className={`mobile-tab ${resolvedTab === 'users' ? 'mobile-tab--active' : ''}`}
+            onClick={() => setActiveTab('users')}
+          >
+            <Users size={20} />
+            <span>Users</span>
+          </button>
+        )}
+
         <button
           type="button"
-          className={`mobile-tab ${activeTab === 'settings' ? 'mobile-tab--active' : ''}`}
+          className={`mobile-tab ${resolvedTab === 'settings' ? 'mobile-tab--active' : ''}`}
           onClick={() => setActiveTab('settings')}
         >
           <SettingsIcon size={20} />
@@ -922,19 +1028,31 @@ export function App() {
         activeEntryId={form.id}
         classifications={classifications}
         onClose={() => setDrawerOpen(false)}
-        onSelectEntry={handleSelectEntry}
+        onSelectEntry={(entry) => handleSelectEntry(entry)}
         onDeleteEntry={handleDeleteEntry}
-        onSyncAllToDrive={handleSyncAllToDrive}
         onExportJson={handleExportJson}
       />
 
-      <DriveSetupModal
-        open={driveModalOpen}
-        config={driveConfig}
-        isConnected={isDriveConnected}
-        onClose={() => setDriveModalOpen(false)}
-        onSaveAndConnect={handleSaveAndConnectDrive}
-        onDisconnect={handleDisconnectDrive}
+      <SharedEntriesDrawer
+        open={sharedDrawerOpen}
+        items={sharedEntries}
+        onClose={() => setSharedDrawerOpen(false)}
+        onOpenSharedEntry={(entry) =>
+          handleSelectEntry(entry, 'Shared Worship Entry')
+        }
+        onDeleteShared={handleDeleteShared}
+      />
+
+      <ShareModal
+        open={shareModalOpen}
+        user={user}
+        entry={form}
+        onClose={() => setShareModalOpen(false)}
+        onRequireAuth={() => {
+          setShareModalOpen(false);
+          setAuthModalOpen(true);
+        }}
+        onToast={showToast}
       />
 
       <AuthModal
