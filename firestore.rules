@@ -83,6 +83,22 @@ service cloud.firestore {
     //   - sharedAt: string (optional, 0..64 chars)
     //   - entry: WorshipDiaryEntry map (required)
     //
+    // Collection: posts/{postId} (Home Page Posts)
+    // Document ID: {postId} (client-generated UUID / post identifier)
+    // Access: Authenticated users read visible posts (visible == true);
+    //         Admin full CRUD (read all, create, update, delete).
+    // Fields (from src/types/diary.ts -> WorshipPost):
+    //   - id: string (required, immutable, must equal {postId}, 1..128 chars)
+    //   - title: string (required, 0..500 chars)
+    //   - content: string (required, 0..100000 chars)
+    //   - imageUrl: string (required, '' or http(s) URL, 0..2048 chars)
+    //   - date: string (required, 0..32 chars)
+    //   - time: string (required, 0..16 chars)
+    //   - visible: bool (required)
+    //   - driveDocId: string (optional, 0..256 chars)
+    //   - createdAt: string (optional, immutable once set, 0..64 chars)
+    //   - updatedAt: string (optional, 0..64 chars)
+    //
     // Note: Parent users/{userId} documents are not created by the app and
     // remain denied by the default-deny rule below.
     //
@@ -305,6 +321,53 @@ service cloud.firestore {
       );
     }
 
+    function isValidPost(data, postId) {
+      return data is map &&
+             data.keys().hasOnly([
+               'id',
+               'title',
+               'content',
+               'imageUrl',
+               'date',
+               'time',
+               'visible',
+               'driveDocId',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             'id' in data &&
+             data.id is string &&
+             data.id == postId &&
+             data.id.size() > 0 &&
+             data.id.size() <= 128 &&
+             'title' in data &&
+             data.title is string &&
+             data.title.size() <= 500 &&
+             'content' in data &&
+             data.content is string &&
+             data.content.size() <= 100000 &&
+             'imageUrl' in data &&
+             data.imageUrl is string &&
+             data.imageUrl.size() <= 2048 &&
+             (data.imageUrl == '' || data.imageUrl.matches('^https?://.*')) &&
+             'date' in data &&
+             data.date is string &&
+             data.date.size() <= 32 &&
+             'time' in data &&
+             data.time is string &&
+             data.time.size() <= 16 &&
+             'visible' in data &&
+             data.visible is bool &&
+             (!('driveDocId' in data) || (data.driveDocId is string && data.driveDocId.size() <= 256)) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function postImmutableFieldsUnchanged(data, existing) {
+      return (!('id' in existing) || ('id' in data && data.id == existing.id)) &&
+             (!('createdAt' in existing) || ('createdAt' in data && data.createdAt == existing.createdAt));
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -356,6 +419,15 @@ service cloud.firestore {
                        (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
                        isValidSharedLink(request.resource.data);
       allow delete: if isAuthenticated() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+    }
+
+    match /posts/{postId} {
+      allow read: if isAuthenticated() && (isAdmin() || resource.data.visible == true);
+      allow create: if isAdmin() && isValidPost(request.resource.data, postId);
+      allow update: if isAdmin() &&
+                       isValidPost(request.resource.data, postId) &&
+                       postImmutableFieldsUnchanged(request.resource.data, resource.data);
+      allow delete: if isAdmin();
     }
 
     // Deny all other paths by default

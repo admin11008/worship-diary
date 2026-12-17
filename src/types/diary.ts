@@ -38,6 +38,19 @@ export interface WorshipDiaryEntry {
   ownerName?: string;
 }
 
+export interface WorshipPost {
+  id: string;
+  title: string;
+  content: string;
+  imageUrl: string;
+  date: string; // YYYY-MM-DD
+  time: string; // HH:mm
+  visible: boolean;
+  driveDocId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface UserProfile {
   uid: string;
   email: string;

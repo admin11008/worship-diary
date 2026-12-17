@@ -2,15 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   Eye,
-  RefreshCw,
   Search,
   User as UserIcon,
   Users,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
-  fetchAllUserProfiles,
-  fetchAllUsersDiaryEntries,
+  subscribeAllUserProfiles,
+  subscribeAllUsersDiaryEntries,
 } from '../services/firebase';
 import type { UserProfile, WorshipDiaryEntry } from '../types/diary';
 import { formatReadableDate } from '../utils/format';
@@ -32,44 +31,31 @@ export function UsersAdminPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadAdminData = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [userList, diaryList] = await Promise.all([
-        fetchAllUserProfiles(),
-        fetchAllUsersDiaryEntries(),
-      ]);
-      setProfiles(userList);
-      setAllEntries(diaryList);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to load users and entries.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    let active = true;
-    Promise.all([fetchAllUserProfiles(), fetchAllUsersDiaryEntries()])
-      .then(([userList, diaryList]) => {
-        if (!active) return;
-        setProfiles(userList);
-        setAllEntries(diaryList);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(
-          err instanceof Error ? err.message : 'Unable to load users and entries.'
-        );
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    const unsubProfiles = subscribeAllUserProfiles(
+      (list) => {
+        setProfiles(list);
+        setLoading(false);
+      },
+      (err) => {
+        setError(err.message);
+        setLoading(false);
+      }
+    );
+    const unsubEntries = subscribeAllUsersDiaryEntries(
+      (items) => {
+        setAllEntries(items);
+        setLoading(false);
+      },
+      (err) => {
+        setError(err.message);
+        setLoading(false);
+      }
+    );
+
     return () => {
-      active = false;
+      unsubProfiles();
+      unsubEntries();
     };
   }, []);
 
@@ -144,19 +130,10 @@ export function UsersAdminPage({
               <h3>Users & Diary Records</h3>
               <p className="card-panel-sub">
                 {profiles.length} logged-in {profiles.length === 1 ? 'user' : 'users'} •{' '}
-                {allEntries.length} total entries
+                {allEntries.length} total entries • Live updates active
               </p>
             </div>
           </div>
-
-          <button
-            type="button"
-            className="btn-secondary btn-xs"
-            onClick={() => void loadAdminData()}
-            disabled={loading}
-          >
-            <RefreshCw size={13} /> {loading ? 'Refreshing...' : 'Refresh'}
-          </button>
         </div>
 
         {/* All / Myself Quick Buttons */}

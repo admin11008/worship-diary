@@ -24,9 +24,6 @@ export function AuthLandingPage({
             height={64}
           />
           <h1 className="auth-landing-title">Worship</h1>
-          <p className="auth-landing-sub">
-            Login or Sign Up to access your Worship Diary, shared notes, and service logs.
-          </p>
         </div>
 
         <AuthPanel onSuccess={onSuccess} />

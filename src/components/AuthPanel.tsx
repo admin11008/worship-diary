@@ -8,6 +8,7 @@ import {
   signInWithGoogle,
   signUpWithEmail,
 } from '../services/firebase';
+import { PasswordInput } from './PasswordInput';
 
 interface AuthPanelProps {
   onSuccess?: (message: string) => void;
@@ -163,9 +164,7 @@ export function AuthPanel({ onSuccess }: AuthPanelProps) {
         {mode !== 'reset' && (
           <label className="field-block">
             <span className="field-label">Password</span>
-            <input
-              type="password"
-              className="field-input"
+            <PasswordInput
               placeholder="Enter password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}

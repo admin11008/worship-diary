@@ -24,6 +24,7 @@ import { AutoResizeTextarea } from './components/AutoResizeTextarea';
 import { EntriesDrawer } from './components/EntriesDrawer';
 import { HomePage } from './components/HomePage';
 import { InstallAppModal } from './components/InstallAppModal';
+import { PostEditorModal } from './components/PostEditorModal';
 import { PrayerHandsIcon } from './components/PrayerHandsIcon';
 import { SermonAudioUploader } from './components/SermonAudioUploader';
 import { SettingsPage } from './components/SettingsPage';
@@ -31,17 +32,24 @@ import { ShareModal } from './components/ShareModal';
 import { SharedEntriesDrawer } from './components/SharedEntriesDrawer';
 import { UsersAdminPage } from './components/UsersAdminPage';
 import { usePwaInstall } from './hooks/usePwaInstall';
-import { saveDiaryDocToAdminDrive } from './services/driveBridge';
+import {
+  saveDiaryDocToAdminDrive,
+  savePostDocToAdminDrive,
+  trashAdminDriveDoc,
+} from './services/driveBridge';
 import {
   auth,
   deleteDiaryEntryFromCloud,
+  deletePostFromCloud,
   deleteSharedEntry,
-  fetchDiaryEntriesFromCloud,
   fetchSharedLink,
-  fetchSharedWithMeEntries,
   isAdminUser,
   isFirebaseConfigured,
   saveDiaryEntryToCloud,
+  savePostToCloud,
+  subscribePosts,
+  subscribeSharedWithMeEntries,
+  subscribeUserDiaryEntries,
   upsertUserProfile,
 } from './services/firebase';
 import {
@@ -54,6 +62,7 @@ import {
   createEmptyEntry,
   type SharedEntryRecord,
   type WorshipDiaryEntry,
+  type WorshipPost,
 } from './types/diary';
 import { formatReadableDate } from './utils/format';
 import './App.css';
@@ -61,7 +70,7 @@ import './App.css';
 type AppTab = 'home' | 'diary' | 'users' | 'settings';
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>('diary');
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(() => !auth);
   const [isShareLinkView, setIsShareLinkView] = useState<boolean>(() =>
@@ -70,6 +79,10 @@ export function App() {
   const [, setProfileTick] = useState(0);
 
   const [entries, setEntries] = useState<WorshipDiaryEntry[]>(() => loadEntries());
+  const [posts, setPosts] = useState<WorshipPost[]>([]);
+  const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+  const [postEditorOpen, setPostEditorOpen] = useState(false);
+  const [editingPost, setEditingPost] = useState<WorshipPost | null>(null);
   const [sharedEntries, setSharedEntries] = useState<SharedEntryRecord[]>([]);
   const [classifications, setClassifications] = useState<string[]>(() =>
     loadClassifications()
@@ -86,7 +99,9 @@ export function App() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sharedDrawerOpen, setSharedDrawerOpen] = useState(false);
-  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareTargetEntry, setShareTargetEntry] = useState<WorshipDiaryEntry | null>(
+    null
+  );
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
   const pwa = usePwaInstall();
@@ -132,39 +147,46 @@ export function App() {
       setAuthReady(true);
       if (!firebaseUser) {
         setSharedEntries([]);
+        setPosts([]);
         return;
       }
-
       void upsertUserProfile(firebaseUser).catch(() => undefined);
-
-      void fetchDiaryEntriesFromCloud(firebaseUser.uid)
-        .then((cloudEntries) => {
-          if (cloudEntries.length === 0) return;
-          setEntries((localEntries) => {
-            const merged = new Map<string, WorshipDiaryEntry>();
-            for (const item of localEntries) merged.set(item.id, item);
-            for (const item of cloudEntries) {
-              const existing = merged.get(item.id);
-              if (
-                !existing ||
-                (item.updatedAt || '').localeCompare(existing.updatedAt || '') > 0
-              ) {
-                merged.set(item.id, item);
-              }
-            }
-            return Array.from(merged.values());
-          });
-        })
-        .catch(() => undefined);
-
-      if (firebaseUser.email) {
-        void fetchSharedWithMeEntries(firebaseUser.email)
-          .then(setSharedEntries)
-          .catch(() => undefined);
-      }
     });
     return unsub;
   }, []);
+
+  // Real-time live subscriptions (no manual refresh needed)
+  useEffect(() => {
+    if (!user) return;
+    const unsubEntries = subscribeUserDiaryEntries(user.uid, (cloudEntries) => {
+      setEntries((localEntries) => {
+        if (cloudEntries.length === 0 && localEntries.length === 0) return [];
+        const merged = new Map<string, WorshipDiaryEntry>();
+        for (const item of cloudEntries) {
+          merged.set(item.id, item);
+        }
+        // Keep unsynced local-only drafts created offline/before login
+        for (const localItem of localEntries) {
+          if (!merged.has(localItem.id) && !localItem.ownerUid) {
+            merged.set(localItem.id, localItem);
+          }
+        }
+        return Array.from(merged.values());
+      });
+    });
+
+    const unsubShared = user.email
+      ? subscribeSharedWithMeEntries(user.email, setSharedEntries)
+      : () => undefined;
+
+    const unsubPosts = subscribePosts(isAdminUser(user), setPosts);
+
+    return () => {
+      unsubEntries();
+      unsubShared();
+      unsubPosts();
+    };
+  }, [user]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -342,6 +364,42 @@ export function App() {
     a.download = `worship-diary-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleSavePost = async (post: WorshipPost) => {
+    await savePostToCloud(post);
+    showToast(editingPost ? 'Post updated' : 'Post published');
+
+    void savePostDocToAdminDrive(post)
+      .then((docId) => {
+        if (!docId || docId === post.driveDocId) return;
+        return savePostToCloud({ ...post, driveDocId: docId });
+      })
+      .catch(() => undefined);
+  };
+
+  const handleTogglePostVisible = (post: WorshipPost) => {
+    const updated: WorshipPost = {
+      ...post,
+      visible: !post.visible,
+      updatedAt: new Date().toISOString(),
+    };
+    void savePostToCloud(updated)
+      .then(() => {
+        showToast(updated.visible ? 'Post shown to everyone' : 'Post hidden');
+        return savePostDocToAdminDrive(updated);
+      })
+      .catch(() => showToast('Failed to update post visibility'));
+  };
+
+  const handleDeletePost = (post: WorshipPost) => {
+    if (!window.confirm(`Delete post "${post.title}" for everyone?`)) return;
+    void deletePostFromCloud(post.id)
+      .then(() => {
+        showToast('Post deleted');
+        return trashAdminDriveDoc(post.driveDocId);
+      })
+      .catch(() => showToast('Failed to delete post'));
   };
 
   const resolvedTab: AppTab = activeTab === 'users' && !isAdmin ? 'diary' : activeTab;
@@ -559,15 +617,17 @@ export function App() {
                   )}
                 </button>
 
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => setShareModalOpen(true)}
-                  title="Share link or via Gmail"
-                >
-                  <Share2 size={15} />
-                  <span className="hide-sm">Share</span>
-                </button>
+                {isExistingEntry && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setShareTargetEntry(form)}
+                    title="Share this entry via link or Gmail"
+                  >
+                    <Share2 size={15} />
+                    <span className="hide-sm">Share</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -595,15 +655,28 @@ export function App() {
         {resolvedTab === 'home' && (
           <HomePage
             user={user}
+            isAdmin={isAdmin}
+            posts={posts}
+            selectedPostId={selectedPostId}
             entries={entries}
             sharedCount={sharedEntries.length}
             isInstalled={pwa.isInstalled}
+            onSelectPost={setSelectedPostId}
+            onCreatePost={() => {
+              setEditingPost(null);
+              setPostEditorOpen(true);
+            }}
+            onEditPost={(post) => {
+              setEditingPost(post);
+              setPostEditorOpen(true);
+            }}
+            onTogglePostVisible={handleTogglePostVisible}
+            onDeletePost={handleDeletePost}
             onOpenDiaryNew={handleNewEntry}
             onOpenDiaryTab={() => setActiveTab('diary')}
             onOpenShared={() => setSharedDrawerOpen(true)}
             onSelectEntry={(entry) => handleSelectEntry(entry)}
             onOpenSettings={() => setActiveTab('settings')}
-            onOpenAuth={() => setAuthModalOpen(true)}
             onTriggerInstall={() => void pwa.triggerInstall()}
           />
         )}
@@ -1082,6 +1155,10 @@ export function App() {
         classifications={classifications}
         onClose={() => setDrawerOpen(false)}
         onSelectEntry={(entry) => handleSelectEntry(entry)}
+        onShareEntry={(entry) => {
+          setDrawerOpen(false);
+          setShareTargetEntry(entry);
+        }}
         onDeleteEntry={handleDeleteEntry}
         onExportJson={handleExportJson}
       />
@@ -1097,15 +1174,26 @@ export function App() {
       />
 
       <ShareModal
-        open={shareModalOpen}
+        open={Boolean(shareTargetEntry)}
         user={user}
-        entry={form}
-        onClose={() => setShareModalOpen(false)}
+        entry={shareTargetEntry || form}
+        onClose={() => setShareTargetEntry(null)}
         onRequireAuth={() => {
-          setShareModalOpen(false);
+          setShareTargetEntry(null);
           setAuthModalOpen(true);
         }}
         onToast={showToast}
+      />
+
+      <PostEditorModal
+        key={editingPost?.id ?? (postEditorOpen ? 'new-post' : 'closed')}
+        open={postEditorOpen}
+        initialPost={editingPost}
+        onClose={() => {
+          setPostEditorOpen(false);
+          setEditingPost(null);
+        }}
+        onSavePost={handleSavePost}
       />
 
       <AuthModal

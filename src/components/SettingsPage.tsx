@@ -17,6 +17,7 @@ import {
   updateUserDisplayName,
 } from '../services/firebase';
 import { AuthPanel } from './AuthPanel';
+import { PasswordInput } from './PasswordInput';
 
 interface SettingsPageProps {
   user: User | null;
@@ -260,9 +261,7 @@ export function SettingsPage({
               {hasPasswordProvider && (
                 <label className="field-block">
                   <span className="field-label">Current Password</span>
-                  <input
-                    type="password"
-                    className="field-input"
+                  <PasswordInput
                     placeholder="Enter current password"
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
@@ -274,9 +273,7 @@ export function SettingsPage({
               <div className="grid-2">
                 <label className="field-block">
                   <span className="field-label">New Password</span>
-                  <input
-                    type="password"
-                    className="field-input"
+                  <PasswordInput
                     placeholder="Min. 6 characters"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
@@ -287,9 +284,7 @@ export function SettingsPage({
 
                 <label className="field-block">
                   <span className="field-label">Confirm New Password</span>
-                  <input
-                    type="password"
-                    className="field-input"
+                  <PasswordInput
                     placeholder="Re-enter new password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}

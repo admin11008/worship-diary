@@ -7,12 +7,14 @@
  * Folders managed inside admin11008@gmail.com Google Drive:
  *   Worship Diary/
  *     ├── Docs/     (formatted Worship Diary Google Docs with 0.3" margins/borders)
- *     └── Uploads/  (unlimited-size Sermon Audio & media uploads via resumable session)
+ *     ├── Uploads/  (unlimited-size Sermon Audio & media uploads via resumable session)
+ *     └── Postes/   (one Google Doc per Home Post)
  */
 
 const ROOT_FOLDER_NAME = 'Worship Diary';
 const DOCS_FOLDER_NAME = 'Docs';
 const UPLOADS_FOLDER_NAME = 'Uploads';
+const POSTES_FOLDER_NAME = 'Postes';
 const MARGIN_03_IN_PT = 21.6; // 0.3 inches * 72 pt/inch
 
 function getOrCreateSubfolder(parent, name) {
@@ -30,7 +32,8 @@ function getTargetFolders() {
     : DriveApp.createFolder(ROOT_FOLDER_NAME);
   const docsFolder = getOrCreateSubfolder(rootFolder, DOCS_FOLDER_NAME);
   const uploadsFolder = getOrCreateSubfolder(rootFolder, UPLOADS_FOLDER_NAME);
-  return { rootFolder, docsFolder, uploadsFolder };
+  const postesFolder = getOrCreateSubfolder(rootFolder, POSTES_FOLDER_NAME);
+  return { rootFolder, docsFolder, uploadsFolder, postesFolder };
 }
 
 function jsonResponse(payload) {
@@ -89,7 +92,6 @@ function saveEntryAsGoogleDoc(payload) {
   sub.setAlignment(DocumentApp.HorizontalAlignment.CENTER);
   body.appendParagraph('');
 
-  // Bordered 0.3pt summary table so document has crisp borders
   const prepSongs = Array.isArray(entry.preparationSongs)
     ? entry.preparationSongs.filter(Boolean).join(', ')
     : '';
@@ -132,6 +134,62 @@ function saveEntryAsGoogleDoc(payload) {
       body.appendListItem(`${safeStr(f.name)} (${Number(f.size || 0)} bytes)`);
     });
   }
+
+  doc.saveAndClose();
+  return { ok: true, docId: doc.getId() };
+}
+
+function savePostAsGoogleDoc(payload) {
+  const post = payload.post || {};
+  const existingDocId = safeStr(payload.existingDocId);
+  const { postesFolder } = getTargetFolders();
+
+  const datePart = safeStr(post.date) || 'Undated';
+  const timePart = safeStr(post.time) || '';
+  const titlePart = safeStr(post.title) || 'Untitled Post';
+  const docTitle = `${datePart}${timePart ? ' ' + timePart : ''} - ${titlePart}`.slice(0, 120);
+
+  let doc;
+  if (existingDocId) {
+    try {
+      doc = DocumentApp.openById(existingDocId);
+      doc.setName(docTitle);
+    } catch (e) {
+      doc = null;
+    }
+  }
+
+  if (!doc) {
+    doc = DocumentApp.create(docTitle);
+    const file = DriveApp.getFileById(doc.getId());
+    postesFolder.addFile(file);
+    DriveApp.getRootFolder().removeFile(file);
+  }
+
+  const body = doc.getBody();
+  body.clear();
+  body.setMarginTop(MARGIN_03_IN_PT);
+  body.setMarginBottom(MARGIN_03_IN_PT);
+  body.setMarginLeft(MARGIN_03_IN_PT);
+  body.setMarginRight(MARGIN_03_IN_PT);
+
+  const heading = body.appendParagraph(titlePart);
+  heading.setHeading(DocumentApp.ParagraphHeading.HEADING1);
+
+  const meta = body.appendParagraph(
+    `Date: ${datePart}${timePart ? '   |   Time: ' + timePart : ''}   |   Visibility: ${
+      post.visible === false ? 'Hidden' : 'Shown'
+    }`
+  );
+  meta.editAsText().setItalic(true);
+
+  if (safeStr(post.imageUrl)) {
+    body.appendParagraph(`Image: ${safeStr(post.imageUrl)}`);
+  }
+
+  body.appendParagraph('');
+  const contentPara = body.appendParagraph(safeStr(post.content));
+  contentPara.setLineSpacing(1.4);
 
   doc.saveAndClose();
   return { ok: true, docId: doc.getId() };
@@ -187,6 +245,28 @@ function initResumableUpload(payload) {
   return { ok: true, sessionUri: sessionUri };
 }
 
+function makeFilePublicForDisplay(payload) {
+  const fileId = safeStr(payload.fileId);
+  if (!fileId) return { ok: false, error: 'Missing fileId' };
+  const file = DriveApp.getFileById(fileId);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  return {
+    ok: true,
+    imageUrl: `https://lh3.googleusercontent.com/d/${fileId}`,
+  };
+}
+
+function trashDriveDoc(payload) {
+  const docId = safeStr(payload.docId);
+  if (!docId) return { ok: true };
+  try {
+    DriveApp.getFileById(docId).setTrashed(true);
+  } catch (e) {
+    // Ignore if already deleted
+  }
+  return { ok: true };
+}
+
 function doPost(e) {
   try {
     const raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
@@ -195,8 +275,17 @@ function doPost(e) {
     if (data.action === 'saveDoc') {
       return jsonResponse(saveEntryAsGoogleDoc(data));
     }
+    if (data.action === 'savePostDoc') {
+      return jsonResponse(savePostAsGoogleDoc(data));
+    }
     if (data.action === 'initUpload') {
       return jsonResponse(initResumableUpload(data));
+    }
+    if (data.action === 'makePublicImage') {
+      return jsonResponse(makeFilePublicForDisplay(data));
+    }
+    if (data.action === 'trashDoc') {
+      return jsonResponse(trashDriveDoc(data));
     }
     if (data.action === 'ping') {
       getTargetFolders();

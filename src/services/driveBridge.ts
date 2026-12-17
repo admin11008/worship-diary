@@ -1,4 +1,4 @@
-import type { DriveUploadedFile, WorshipDiaryEntry } from '../types/diary';
+import type { DriveUploadedFile, WorshipDiaryEntry, WorshipPost } from '../types/diary';
 import type { UploadProgressPayload } from './googleDrive';
 
 const BRIDGE_URL =
@@ -30,6 +30,63 @@ export async function saveDiaryDocToAdminDrive(
   if (!res.ok) return null;
   const json = (await res.json()) as { ok?: boolean; docId?: string };
   return json.ok && json.docId ? json.docId : null;
+}
+
+export async function savePostDocToAdminDrive(
+  post: WorshipPost
+): Promise<string | null> {
+  if (!BRIDGE_URL) return null;
+
+  const res = await fetch(BRIDGE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'savePostDoc',
+      post,
+      existingDocId: post.driveDocId || '',
+    }),
+  });
+
+  if (!res.ok) return null;
+  const json = (await res.json()) as { ok?: boolean; docId?: string };
+  return json.ok && json.docId ? json.docId : null;
+}
+
+export async function trashAdminDriveDoc(docId?: string): Promise<void> {
+  if (!BRIDGE_URL || !docId) return;
+  await fetch(BRIDGE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'trashDoc', docId }),
+  }).catch(() => undefined);
+}
+
+export async function uploadPostImageToAdminDrive(file: File): Promise<string> {
+  if (!BRIDGE_URL) {
+    throw new Error('Image upload service is not configured.');
+  }
+
+  const controller = startHiddenAdminDriveUpload(file, () => undefined);
+  const uploaded = await controller.promise;
+
+  const res = await fetch(BRIDGE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'makePublicImage',
+      fileId: uploaded.id,
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error('Failed to publish post image.');
+  }
+
+  const json = (await res.json()) as { ok?: boolean; imageUrl?: string; error?: string };
+  if (!json.ok || !json.imageUrl) {
+    throw new Error(json.error || 'Could not generate image URL.');
+  }
+  return json.imageUrl;
 }
 
 export interface HiddenUploadController {

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Calendar, Download, Search, Trash2, X } from 'lucide-react';
+import { Calendar, Download, Search, Share2, Trash2, X } from 'lucide-react';
 import type { WorshipDiaryEntry } from '../types/diary';
 import { formatReadableDate } from '../utils/format';
 
@@ -10,6 +10,7 @@ interface EntriesDrawerProps {
   classifications: string[];
   onClose: () => void;
   onSelectEntry: (entry: WorshipDiaryEntry) => void;
+  onShareEntry: (entry: WorshipDiaryEntry) => void;
   onDeleteEntry: (id: string) => void;
   onExportJson: () => void;
 }
@@ -21,6 +22,7 @@ export function EntriesDrawer({
   classifications,
   onClose,
   onSelectEntry,
+  onShareEntry,
   onDeleteEntry,
   onExportJson,
 }: EntriesDrawerProps) {
@@ -30,7 +32,11 @@ export function EntriesDrawer({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return [...entries]
-      .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.updatedAt.localeCompare(a.updatedAt))
+      .sort(
+        (a, b) =>
+          (b.date || '').localeCompare(a.date || '') ||
+          b.updatedAt.localeCompare(a.updatedAt)
+      )
       .filter((entry) => {
         if (filterClass !== 'ALL' && entry.classification !== filterClass) {
           return false;
@@ -63,7 +69,7 @@ export function EntriesDrawer({
         <div className="drawer-header">
           <div>
             <h2>Saved Entries ({entries.length})</h2>
-            <p className="drawer-sub">Select any record to view or edit</p>
+            <p className="drawer-sub">Select any record to view, edit, or share</p>
           </div>
           <button
             type="button"
@@ -133,7 +139,9 @@ export function EntriesDrawer({
                   }}
                 >
                   <div className="entry-card-top">
-                    <span className="entry-badge">{entry.classification || 'Service'}</span>
+                    <span className="entry-badge">
+                      {entry.classification || 'Service'}
+                    </span>
                     <span className="entry-date">
                       <Calendar size={12} /> {formatReadableDate(entry.date)}
                     </span>
@@ -150,6 +158,14 @@ export function EntriesDrawer({
                       .filter(Boolean)
                       .join(' • ') || 'No names recorded'}
                   </div>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Share this entry"
+                  onClick={() => onShareEntry(entry)}
+                >
+                  <Share2 size={14} />
                 </button>
                 <button
                   type="button"

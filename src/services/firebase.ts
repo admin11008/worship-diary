@@ -2,10 +2,12 @@ import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   EmailAuthProvider,
   GoogleAuthProvider,
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   getAuth,
   reauthenticateWithCredential,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -22,16 +24,19 @@ import {
   getDoc,
   getDocs,
   initializeFirestore,
+  onSnapshot,
   query,
   setDoc,
   where,
   type Firestore,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import type {
   SharedEntryRecord,
   SharedLinkRecord,
   UserProfile,
   WorshipDiaryEntry,
+  WorshipPost,
 } from '../types/diary';
 
 export const ADMIN_EMAIL = 'admin11008@gmail.com';
@@ -66,6 +71,7 @@ let db: Firestore | null = null;
 if (isFirebaseConfigured) {
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
+  void setPersistence(auth, browserLocalPersistence).catch(() => undefined);
   db = initializeFirestore(app, { ignoreUndefinedProperties: true });
 }
 
@@ -321,4 +327,108 @@ export async function fetchSharedWithMeEntries(
 export async function deleteSharedEntry(shareId: string): Promise<void> {
   if (!db) return;
   await deleteDoc(doc(db, 'sharedEntries', shareId));
+}
+
+export function subscribeUserDiaryEntries(
+  uid: string,
+  onData: (items: WorshipDiaryEntry[]) => void
+): Unsubscribe {
+  if (!db) return () => undefined;
+  return onSnapshot(
+    collection(db, 'users', uid, 'diaryEntries'),
+    (snap) => {
+      const items: WorshipDiaryEntry[] = [];
+      snap.forEach((d) => items.push(d.data() as WorshipDiaryEntry));
+      onData(items);
+    },
+    () => undefined
+  );
+}
+
+export function subscribeSharedWithMeEntries(
+  email: string,
+  onData: (items: SharedEntryRecord[]) => void
+): Unsubscribe {
+  if (!db || !email.trim()) return () => undefined;
+  const q = query(
+    collection(db, 'sharedEntries'),
+    where('recipientEmail', '==', email.trim().toLowerCase())
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: SharedEntryRecord[] = [];
+      snap.forEach((d) => items.push(d.data() as SharedEntryRecord));
+      items.sort((a, b) => (b.sharedAt || '').localeCompare(a.sharedAt || ''));
+      onData(items);
+    },
+    () => undefined
+  );
+}
+
+export function subscribeAllUserProfiles(
+  onData: (profiles: UserProfile[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!db) return () => undefined;
+  return onSnapshot(
+    collection(db, 'userProfiles'),
+    (snap) => {
+      const list: UserProfile[] = [];
+      snap.forEach((d) => list.push(d.data() as UserProfile));
+      list.sort((a, b) => (b.lastActiveAt || '').localeCompare(a.lastActiveAt || ''));
+      onData(list);
+    },
+    (err) => onError?.(err)
+  );
+}
+
+export function subscribeAllUsersDiaryEntries(
+  onData: (items: WorshipDiaryEntry[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!db) return () => undefined;
+  return onSnapshot(
+    collectionGroup(db, 'diaryEntries'),
+    (snap) => {
+      const items: WorshipDiaryEntry[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as WorshipDiaryEntry;
+        const parentUid = d.ref.parent.parent?.id;
+        items.push({ ...data, ownerUid: data.ownerUid || parentUid || '' });
+      });
+      onData(items);
+    },
+    (err) => onError?.(err)
+  );
+}
+
+export function subscribePosts(
+  isAdmin: boolean,
+  onData: (posts: WorshipPost[]) => void
+): Unsubscribe {
+  if (!db) return () => undefined;
+  const source = isAdmin
+    ? collection(db, 'posts')
+    : query(collection(db, 'posts'), where('visible', '==', true));
+
+  return onSnapshot(
+    source,
+    (snap) => {
+      const list: WorshipPost[] = [];
+      snap.forEach((d) => list.push(d.data() as WorshipPost));
+      onData(list);
+    },
+    () => undefined
+  );
+}
+
+export async function savePostToCloud(post: WorshipPost): Promise<void> {
+  if (!db) throw new Error('Database not initialized.');
+  await setDoc(doc(db, 'posts', post.id), post, { merge: true });
+}
+
+export async function deletePostFromCloud(postId: string): Promise<void> {
+  if (!db) throw new Error('Database not initialized.');
+  await deleteDoc(doc(db, 'posts', postId));
 }
