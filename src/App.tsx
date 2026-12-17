@@ -51,9 +51,11 @@ import {
   isArchivedEntryExpired,
   isEntryOlderThan7Days,
   isFirebaseConfigured,
+  logoutUser,
   restoreDiaryEntryInCloud,
   saveDiaryEntryToCloud,
   savePostToCloud,
+  subscribeBlockedStatus,
   subscribePosts,
   subscribeSharedWithMeEntries,
   subscribeUserDiaryEntries,
@@ -222,10 +224,18 @@ export function App() {
 
     const unsubPosts = subscribePosts(isAdminUser(user), setPosts);
 
+    const unsubBlocked = !isAdminUser(user)
+      ? subscribeBlockedStatus(user.uid, () => {
+          void logoutUser();
+          showToast('Your account access was removed by the administrator.');
+        })
+      : () => undefined;
+
     return () => {
       unsubEntries();
       unsubShared();
       unsubPosts();
+      unsubBlocked();
     };
   }, [user]);
 
@@ -1269,6 +1279,7 @@ export function App() {
           <SettingsPage
             key={user?.uid ?? 'guest'}
             user={user}
+            isAdmin={isAdmin}
             entriesCount={activeEntries.length}
             isInstalled={pwa.isInstalled}
             onTriggerInstall={() => void pwa.triggerInstall()}

@@ -16,11 +16,13 @@ import {
   resetUserPassword,
   updateUserDisplayName,
 } from '../services/firebase';
+import { AdminManageUsersCard } from './AdminManageUsersCard';
 import { AuthPanel } from './AuthPanel';
 import { PasswordInput } from './PasswordInput';
 
 interface SettingsPageProps {
   user: User | null;
+  isAdmin: boolean;
   entriesCount: number;
   isInstalled: boolean;
   onTriggerInstall: () => void;
@@ -31,6 +33,7 @@ interface SettingsPageProps {
 
 export function SettingsPage({
   user,
+  isAdmin,
   entriesCount,
   isInstalled,
   onTriggerInstall,
@@ -307,6 +310,9 @@ export function SettingsPage({
           </div>
         )}
       </section>
+
+      {/* Admin Manage Users Card */}
+      {isAdmin && <AdminManageUsersCard onToast={onToast} />}
 
       {/* Data Backup Card */}
       <section className="card-panel">

@@ -62,6 +62,13 @@ export interface UserProfile {
   lastActiveAt: string;
 }
 
+export interface BlockedUserRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  blockedAt: string;
+}
+
 export interface SharedEntryRecord {
   id: string;
   entryId: string;

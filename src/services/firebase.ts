@@ -33,6 +33,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type {
+  BlockedUserRecord,
   SharedEntryRecord,
   SharedLinkRecord,
   UserProfile,
@@ -492,4 +493,66 @@ export async function savePostToCloud(post: WorshipPost): Promise<void> {
 export async function deletePostFromCloud(postId: string): Promise<void> {
   if (!db) throw new Error('Database not initialized.');
   await deleteDoc(doc(db, 'posts', postId));
+}
+
+export function subscribeBlockedStatus(
+  uid: string,
+  onBlocked: () => void
+): Unsubscribe {
+  if (!db || !uid) return () => undefined;
+  return onSnapshot(
+    doc(db, 'blockedUsers', uid),
+    (snap) => {
+      if (snap.exists()) {
+        onBlocked();
+      }
+    },
+    () => undefined
+  );
+}
+
+export function subscribeBlockedUsers(
+  onData: (list: BlockedUserRecord[]) => void
+): Unsubscribe {
+  if (!db) return () => undefined;
+  return onSnapshot(
+    collection(db, 'blockedUsers'),
+    (snap) => {
+      const list: BlockedUserRecord[] = [];
+      snap.forEach((d) => list.push(d.data() as BlockedUserRecord));
+      list.sort((a, b) => (b.blockedAt || '').localeCompare(a.blockedAt || ''));
+      onData(list);
+    },
+    () => undefined
+  );
+}
+
+export async function removeUserByAdmin(profile: UserProfile): Promise<void> {
+  if (!db) throw new Error('Database not initialized.');
+  if (profile.uid === ADMIN_UID || profile.email.toLowerCase() === ADMIN_EMAIL) {
+    throw new Error('Admin account cannot be removed.');
+  }
+
+  // Delete user's diary entries in Firestore
+  const entriesSnap = await getDocs(
+    collection(db, 'users', profile.uid, 'diaryEntries')
+  );
+  await Promise.all(entriesSnap.docs.map((d) => deleteDoc(d.ref)));
+
+  // Delete user profile
+  await deleteDoc(doc(db, 'userProfiles', profile.uid));
+
+  // Block user from re-accessing app
+  const blocked: BlockedUserRecord = {
+    uid: profile.uid,
+    email: (profile.email || '').toLowerCase(),
+    displayName: profile.displayName || '',
+    blockedAt: new Date().toISOString(),
+  };
+  await setDoc(doc(db, 'blockedUsers', profile.uid), blocked);
+}
+
+export async function restoreBlockedUserByAdmin(uid: string): Promise<void> {
+  if (!db) throw new Error('Database not initialized.');
+  await deleteDoc(doc(db, 'blockedUsers', uid));
 }

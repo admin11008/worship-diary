@@ -8,13 +8,22 @@ service cloud.firestore {
     //
     // Collection: userProfiles/{userId}
     // Document ID: {userId} (Firebase Auth UID)
-    // Access: Owner read/write, Admin read, Delete denied
+    // Access: Non-blocked owner read/write, Admin read/delete (except protected admin UID)
     // Fields (from src/types/diary.ts -> UserProfile):
     //   - uid: string (required, immutable, must equal {userId}, 1..128 chars)
     //   - email: string (required, 0..320 chars)
     //   - displayName: string (optional, 0..200 chars)
     //   - photoURL: string (optional, 0..2048 chars)
     //   - lastActiveAt: string (optional, 0..64 chars)
+    //
+    // Collection: blockedUsers/{userId}
+    // Document ID: {userId} (Firebase Auth UID of blocked user)
+    // Access: Owner or Admin read; Admin create/update (excluding protected admin UID) & delete
+    // Fields (from src/types/diary.ts -> BlockedUserRecord):
+    //   - uid: string (required, immutable, must equal {userId}, 1..128 chars)
+    //   - email: string (required, 0..320 chars)
+    //   - displayName: string (optional, 0..200 chars)
+    //   - blockedAt: string (optional, 0..64 chars)
     //
     // Collection: users/{userId}/diaryEntries/{entryId}
     // Document ID: {entryId} (client-generated UUID / entry identifier)
@@ -135,6 +144,11 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
+    function isNotBlocked() {
+      return isAuthenticated() &&
+             (isAdmin() || !exists(/databases/$(database)/documents/blockedUsers/$(request.auth.uid)));
+    }
+
     function isValidPreparationSongs(songs) {
       return songs is list &&
              songs.size() == 4 &&
@@ -195,6 +209,21 @@ service cloud.firestore {
              (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 200)) &&
              (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 2048)) &&
              (!('lastActiveAt' in data) || (data.lastActiveAt is string && data.lastActiveAt.size() <= 64));
+    }
+
+    function isValidBlockedUser(data, userId) {
+      return data is map &&
+             data.keys().hasOnly(['uid', 'email', 'displayName', 'blockedAt']) &&
+             'uid' in data &&
+             data.uid is string &&
+             data.uid == userId &&
+             data.uid.size() > 0 &&
+             data.uid.size() <= 128 &&
+             'email' in data &&
+             data.email is string &&
+             data.email.size() <= 320 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 200)) &&
+             (!('blockedAt' in data) || (data.blockedAt is string && data.blockedAt.size() <= 64));
     }
 
     function isValidDiaryEntryData(data) {
@@ -339,9 +368,14 @@ service cloud.firestore {
 
     function isSharedEntryParticipantOrAdmin(data) {
       return isAuthenticated() && (
-        data.ownerUid == request.auth.uid ||
-        (hasAuthEmail() && data.recipientEmail == request.auth.token.email.lower()) ||
-        isAdmin()
+        isAdmin() ||
+        (
+          isNotBlocked() &&
+          (
+            data.ownerUid == request.auth.uid ||
+            (hasAuthEmail() && data.recipientEmail == request.auth.token.email.lower())
+          )
+        )
       );
     }
 
@@ -399,17 +433,31 @@ service cloud.firestore {
     // ===============================================================
 
     match /userProfiles/{userId} {
-      allow read: if isOwner(userId) || isAdmin();
+      allow read: if (isOwner(userId) && isNotBlocked()) || isAdmin();
       allow create: if isOwner(userId) &&
+                       isNotBlocked() &&
                        isValidUserProfile(request.resource.data, userId);
       allow update: if isOwner(userId) &&
+                       isNotBlocked() &&
                        isValidUserProfile(request.resource.data, userId) &&
                        request.resource.data.uid == resource.data.uid;
-      allow delete: if false;
+      allow delete: if isAdmin() && userId != 'Dnerf5WbojRfxh05vrTRsfxdk7M2';
+    }
+
+    match /blockedUsers/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isAdmin() &&
+                       userId != 'Dnerf5WbojRfxh05vrTRsfxdk7M2' &&
+                       isValidBlockedUser(request.resource.data, userId);
+      allow update: if isAdmin() &&
+                       userId != 'Dnerf5WbojRfxh05vrTRsfxdk7M2' &&
+                       isValidBlockedUser(request.resource.data, userId) &&
+                       request.resource.data.uid == resource.data.uid;
+      allow delete: if isAdmin();
     }
 
     match /users/{userId}/diaryEntries/{entryId} {
-      allow read: if isOwner(userId) || isAdmin();
+      allow read: if (isOwner(userId) && isNotBlocked()) || isAdmin();
       allow create: if isValidDiaryEntry(request.resource.data, entryId) &&
                        (!('createdTs' in request.resource.data) ||
                         request.resource.data.createdTs == request.time) &&
@@ -417,6 +465,7 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            isOwner(userId) &&
+                           isNotBlocked() &&
                            (!('ownerUid' in request.resource.data) ||
                             request.resource.data.ownerUid == '' ||
                             request.resource.data.ownerUid == userId)
@@ -428,6 +477,7 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            isOwner(userId) &&
+                           isNotBlocked() &&
                            (!('ownerUid' in request.resource.data) ||
                             request.resource.data.ownerUid == '' ||
                             request.resource.data.ownerUid == userId) &&
@@ -443,6 +493,7 @@ service cloud.firestore {
       allow delete: if isAdmin() ||
                        (
                          isOwner(userId) &&
+                         isNotBlocked() &&
                          (
                            isWithin7Days(resource.data) ||
                            ('deletedAt' in resource.data &&
@@ -458,25 +509,32 @@ service cloud.firestore {
 
     match /sharedEntries/{shareId} {
       allow read: if isSharedEntryParticipantOrAdmin(resource.data);
-      allow create: if isAuthenticated() && isValidSharedEntry(request.resource.data);
+      allow create: if isAuthenticated() &&
+                       isNotBlocked() &&
+                       isValidSharedEntry(request.resource.data);
       allow update: if false;
       allow delete: if isSharedEntryParticipantOrAdmin(resource.data);
     }
 
     match /sharedLinks/{linkId} {
       allow get: if true;
-      allow list: if isAuthenticated() && (resource.data.ownerUid == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && isValidSharedLink(request.resource.data);
+      allow list: if isAuthenticated() &&
+                     (isAdmin() || (isNotBlocked() && resource.data.ownerUid == request.auth.uid));
+      allow create: if isAuthenticated() &&
+                       isNotBlocked() &&
+                       isValidSharedLink(request.resource.data);
       allow update: if isAuthenticated() &&
+                       isNotBlocked() &&
                        resource.data.ownerUid == request.auth.uid &&
                        request.resource.data.ownerUid == resource.data.ownerUid &&
                        (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
                        isValidSharedLink(request.resource.data);
-      allow delete: if isAuthenticated() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow delete: if isAuthenticated() &&
+                       (isAdmin() || (isNotBlocked() && resource.data.ownerUid == request.auth.uid));
     }
 
     match /posts/{postId} {
-      allow read: if isAuthenticated() && (isAdmin() || resource.data.visible == true);
+      allow read: if isAuthenticated() && (isAdmin() || (resource.data.visible == true && isNotBlocked()));
       allow create: if isAdmin() && isValidPost(request.resource.data, postId);
       allow update: if isAdmin() &&
                        isValidPost(request.resource.data, postId) &&

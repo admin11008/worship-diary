@@ -2627,3 +2627,30 @@
     transform: rotate(360deg);
   }
 }
+
+/* Settings Admin Manage Users */
+.manage-users-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.manage-users-list--mt {
+  margin-top: 10px;
+}
+
+.manage-user-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-soft);
+  background: var(--bg-subtle);
+}
+
+.ml-tag {
+  margin-left: 6px;
+}
