@@ -236,10 +236,13 @@ export function App() {
     if (expired.length === 0) return;
 
     const expiredIds = new Set(expired.map((e) => e.id));
-    setEntries((prev) => prev.filter((item) => !expiredIds.has(item.id)));
-    for (const item of expired) {
-      void deleteDiaryEntryFromCloud(user.uid, item.id).catch(() => undefined);
-    }
+    void Promise.all(
+      expired.map((item) =>
+        deleteDiaryEntryFromCloud(user.uid, item.id).catch(() => undefined)
+      )
+    ).then(() => {
+      setEntries((prev) => prev.filter((item) => !expiredIds.has(item.id)));
+    });
   }, [entries, user, isAdmin]);
 
   const activeEntries = useMemo(
