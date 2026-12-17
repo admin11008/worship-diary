@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   BookOpen,
@@ -198,6 +198,13 @@ export function App() {
     return unsub;
   }, [isShareLinkView]);
 
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((current) => (current === msg ? null : current));
+    }, 3000);
+  }, []);
+
   // Real-time live subscriptions (no manual refresh needed)
   useEffect(() => {
     if (!user) return;
@@ -237,7 +244,7 @@ export function App() {
       unsubPosts();
       unsubBlocked();
     };
-  }, [user]);
+  }, [user, showToast]);
 
   // Auto-purge archived entries older than 30 days for non-admin users (Admin has no limit)
   useEffect(() => {
@@ -267,13 +274,6 @@ export function App() {
       ),
     [entries, isAdmin]
   );
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => {
-      setToast((current) => (current === msg ? null : current));
-    }, 3000);
-  };
 
   const isExistingEntry = useMemo(
     () => activeEntries.some((e) => e.id === form.id),
