@@ -42,8 +42,8 @@ service cloud.firestore {
     //         - name: string (1..512 chars)
     //         - mimeType: string (0..256 chars)
     //         - size: number (>= 0)
-    //         - webViewLink: string (http(s) URL, <= 2048 chars)
-    //         - webContentLink: string (optional, http(s) URL, <= 2048 chars)
+    //         - webViewLink: string (optional, '' or http(s) URL, <= 2048 chars)
+    //         - webContentLink: string (optional, '' or http(s) URL, <= 2048 chars)
     //         - uploadedAt: string (ISO 8601 timestamp, <= 64 chars)
     //         - driveFolderId: string (optional, <= 256 chars)
     //   - closingSong: string (optional on partial write, 0..300 chars)
@@ -168,8 +168,8 @@ service cloud.firestore {
              isValidOptionalString(file, 'name', 1, 512) &&
              isValidOptionalString(file, 'mimeType', 0, 256) &&
              (!('size' in file) || (file['size'] is number && file['size'] >= 0)) &&
-             (!('webViewLink' in file) || isValidUrl(file.webViewLink)) &&
-             (!('webContentLink' in file) || isValidUrl(file.webContentLink)) &&
+             (!('webViewLink' in file) || file.webViewLink == '' || isValidUrl(file.webViewLink)) &&
+             (!('webContentLink' in file) || file.webContentLink == '' || isValidUrl(file.webContentLink)) &&
              (!('uploadedAt' in file) || isValidIsoTimestamp(file.uploadedAt)) &&
              isValidOptionalString(file, 'driveFolderId', 0, 256);
     }

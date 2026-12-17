@@ -21,7 +21,7 @@ import {
   doc,
   getDoc,
   getDocs,
-  getFirestore,
+  initializeFirestore,
   query,
   setDoc,
   where,
@@ -66,7 +66,7 @@ let db: Firestore | null = null;
 if (isFirebaseConfigured) {
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
-  db = getFirestore(app);
+  db = initializeFirestore(app, { ignoreUndefinedProperties: true });
 }
 
 const googleProvider = new GoogleAuthProvider();
