@@ -73,6 +73,17 @@ type AppTab = 'home' | 'diary' | 'users' | 'settings';
 
 const SEEN_POSTS_KEY = 'worship_seen_posts_v1';
 
+function getLocalNowKey(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${String(now.getDate()).padStart(2, '0')}T${String(now.getHours()).padStart(
+    2,
+    '0'
+  )}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
 function loadSeenPosts(): Record<string, string> {
   try {
     const raw = localStorage.getItem(SEEN_POSTS_KEY);
@@ -96,6 +107,7 @@ export function App() {
   const [seenPostsMap, setSeenPostsMap] = useState<Record<string, string>>(() =>
     loadSeenPosts()
   );
+  const [nowKey, setNowKey] = useState<string>(() => getLocalNowKey());
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
   const [postEditorOpen, setPostEditorOpen] = useState(false);
   const [editingPost, setEditingPost] = useState<WorshipPost | null>(null);
@@ -387,15 +399,13 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  useEffect(() => {
+    const id = window.setInterval(() => setNowKey(getLocalNowKey()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const unseenNewPosts = useMemo(() => {
     if (!user || isShareLinkView) return [];
-    const now = new Date();
-    const nowKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
-      2,
-      '0'
-    )}-${String(now.getDate()).padStart(2, '0')}T${String(
-      now.getHours()
-    ).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     return posts
       .filter(
         (p) =>
@@ -407,7 +417,7 @@ export function App() {
           `${b.date || ''}T${b.time || ''}`
         )
       );
-  }, [posts, seenPostsMap, user, isShareLinkView]);
+  }, [posts, seenPostsMap, user, isShareLinkView, nowKey]);
 
   const markPostsAsSeen = (items: WorshipPost[]) => {
     if (items.length === 0) return;
