@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   BookOpen,
   Calendar,
   Check,
@@ -40,13 +41,17 @@ import {
   trashAdminDriveDoc,
 } from './services/driveBridge';
 import {
+  archiveDiaryEntryInCloud,
   auth,
   deleteDiaryEntryFromCloud,
   deletePostFromCloud,
   deleteSharedEntry,
   fetchSharedLink,
   isAdminUser,
+  isArchivedEntryExpired,
+  isEntryOlderThan7Days,
   isFirebaseConfigured,
+  restoreDiaryEntryInCloud,
   saveDiaryEntryToCloud,
   savePostToCloud,
   subscribePosts,
@@ -126,6 +131,9 @@ export function App() {
   const [newClassificationText, setNewClassificationText] = useState('');
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerInitialView, setDrawerInitialView] = useState<'active' | 'archive'>(
+    'active'
+  );
   const [sharedDrawerOpen, setSharedDrawerOpen] = useState(false);
   const [shareTargetEntry, setShareTargetEntry] = useState<WorshipDiaryEntry | null>(
     null
@@ -221,6 +229,32 @@ export function App() {
     };
   }, [user]);
 
+  // Auto-purge archived entries older than 30 days for non-admin users (Admin has no limit)
+  useEffect(() => {
+    if (!user || isAdmin) return;
+    const expired = entries.filter((e) => isArchivedEntryExpired(e));
+    if (expired.length === 0) return;
+
+    const expiredIds = new Set(expired.map((e) => e.id));
+    setEntries((prev) => prev.filter((item) => !expiredIds.has(item.id)));
+    for (const item of expired) {
+      void deleteDiaryEntryFromCloud(user.uid, item.id).catch(() => undefined);
+    }
+  }, [entries, user, isAdmin]);
+
+  const activeEntries = useMemo(
+    () => entries.filter((e) => !e.deletedAt),
+    [entries]
+  );
+
+  const archivedEntries = useMemo(
+    () =>
+      entries.filter(
+        (e) => Boolean(e.deletedAt) && (isAdmin || !isArchivedEntryExpired(e))
+      ),
+    [entries, isAdmin]
+  );
+
   const showToast = (msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
@@ -229,9 +263,13 @@ export function App() {
   };
 
   const isExistingEntry = useMemo(
-    () => entries.some((e) => e.id === form.id),
-    [entries, form.id]
+    () => activeEntries.some((e) => e.id === form.id),
+    [activeEntries, form.id]
   );
+
+  // Silent 7-day edit/delete limit for regular users (Admin has no limit)
+  const canModifyCurrentEntry =
+    isAdmin || !isExistingEntry || !isEntryOlderThan7Days(form);
 
   const membersCount = useMemo(() => {
     return form.membersList
@@ -366,10 +404,23 @@ export function App() {
   };
 
   const handleDeleteEntry = (id: string) => {
-    if (!window.confirm('Delete this Worship Diary entry permanently?')) return;
-    setEntries((prev) => prev.filter((item) => item.id !== id));
+    const target = entries.find((item) => item.id === id);
+    if (!target) return;
+    if (!isAdmin && isEntryOlderThan7Days(target)) return;
+    if (!window.confirm('Move this Worship Diary entry to Archive Box?')) return;
+
+    const deletedAt = new Date().toISOString();
+    const archivedItem: WorshipDiaryEntry = {
+      ...target,
+      deletedAt,
+      updatedAt: deletedAt,
+    };
+
+    setEntries((prev) =>
+      prev.map((item) => (item.id === id ? archivedItem : item))
+    );
     if (user) {
-      void deleteDiaryEntryFromCloud(user.uid, id).catch(() => undefined);
+      void archiveDiaryEntryInCloud(user.uid, archivedItem).catch(() => undefined);
     }
     if (form.id === id) {
       const fresh = createEmptyEntry();
@@ -378,7 +429,41 @@ export function App() {
       setIsEditing(true);
       setHasUnsavedChanges(false);
     }
-    showToast('Entry deleted');
+    showToast('Moved to Archive Box');
+  };
+
+  const handleRestoreEntry = (entry: WorshipDiaryEntry) => {
+    const now = new Date().toISOString();
+    const restored: WorshipDiaryEntry = {
+      ...entry,
+      deletedAt: '',
+      updatedAt: now,
+    };
+    setEntries((prev) =>
+      prev.map((item) => (item.id === entry.id ? restored : item))
+    );
+    if (user) {
+      void restoreDiaryEntryInCloud(user.uid, entry).catch(() => undefined);
+    }
+    showToast('Entry restored');
+  };
+
+  const handlePermanentDeleteEntry = (entry: WorshipDiaryEntry) => {
+    if (
+      !window.confirm(
+        `Permanently delete "${entry.sermonTitle || 'this entry'}"? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setEntries((prev) => prev.filter((item) => item.id !== entry.id));
+    if (user) {
+      void deleteDiaryEntryFromCloud(
+        entry.ownerUid || user.uid,
+        entry.id
+      ).catch(() => undefined);
+    }
+    showToast('Deleted permanently');
   };
 
   const handleDeleteShared = (shareId: string) => {
@@ -618,35 +703,39 @@ export function App() {
           <div className="diary-toolbar-wrap">
             <div className="diary-toolbar">
               <div className="diary-toolbar-left">
-                <button
-                  type="button"
-                  className="btn-primary top-action-btn"
-                  onClick={handleSave}
-                  disabled={!isEditing && !hasUnsavedChanges}
-                  title="Save Worship Diary entry"
-                >
-                  {isEditing || hasUnsavedChanges ? (
-                    <>
-                      <Save size={16} /> Save
-                    </>
-                  ) : (
-                    <>
-                      <Check size={16} /> Saved
-                    </>
-                  )}
-                </button>
+                {canModifyCurrentEntry && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-primary top-action-btn"
+                      onClick={handleSave}
+                      disabled={!isEditing && !hasUnsavedChanges}
+                      title="Save Worship Diary entry"
+                    >
+                      {isEditing || hasUnsavedChanges ? (
+                        <>
+                          <Save size={16} /> Save
+                        </>
+                      ) : (
+                        <>
+                          <Check size={16} /> Saved
+                        </>
+                      )}
+                    </button>
 
-                <button
-                  type="button"
-                  className={`btn-edit top-action-btn ${
-                    isEditing ? 'btn-edit--active' : ''
-                  }`}
-                  onClick={handleEdit}
-                  disabled={isEditing}
-                  title="Enable editing"
-                >
-                  <Pencil size={16} /> {isEditing ? 'Editing' : 'Edit'}
-                </button>
+                    <button
+                      type="button"
+                      className={`btn-edit top-action-btn ${
+                        isEditing ? 'btn-edit--active' : ''
+                      }`}
+                      onClick={handleEdit}
+                      disabled={isEditing}
+                      title="Enable editing"
+                    >
+                      <Pencil size={16} /> {isEditing ? 'Editing' : 'Edit'}
+                    </button>
+                  </>
+                )}
               </div>
 
               <div className="diary-toolbar-right">
@@ -662,12 +751,31 @@ export function App() {
                 <button
                   type="button"
                   className="btn-secondary"
-                  onClick={() => setDrawerOpen(true)}
+                  onClick={() => {
+                    setDrawerInitialView('active');
+                    setDrawerOpen(true);
+                  }}
                   title="View saved entries"
                 >
                   <FolderOpen size={15} />
                   <span className="hide-sm">Entries</span>
-                  <span className="count-pill">{entries.length}</span>
+                  <span className="count-pill">{activeEntries.length}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    setDrawerInitialView('archive');
+                    setDrawerOpen(true);
+                  }}
+                  title="View Archive Box"
+                >
+                  <Archive size={15} />
+                  <span className="hide-sm">Archive</span>
+                  {archivedEntries.length > 0 && (
+                    <span className="count-pill">{archivedEntries.length}</span>
+                  )}
                 </button>
 
                 <button
@@ -724,9 +832,8 @@ export function App() {
             isAdmin={isAdmin}
             posts={posts}
             selectedPostId={selectedPostId}
-            entries={entries}
+            entries={activeEntries}
             sharedCount={sharedEntries.length}
-            isInstalled={pwa.isInstalled}
             onSelectPost={setSelectedPostId}
             onCreatePost={() => {
               setEditingPost(null);
@@ -743,7 +850,6 @@ export function App() {
             onOpenShared={() => setSharedDrawerOpen(true)}
             onSelectEntry={(entry) => handleSelectEntry(entry)}
             onOpenSettings={() => setActiveTab('settings')}
-            onTriggerInstall={() => void pwa.triggerInstall()}
           />
         )}
 
@@ -1152,6 +1258,7 @@ export function App() {
                   : 'User Entry'
               )
             }
+            onToast={showToast}
           />
         )}
 
@@ -1159,7 +1266,7 @@ export function App() {
           <SettingsPage
             key={user?.uid ?? 'guest'}
             user={user}
-            entriesCount={entries.length}
+            entriesCount={activeEntries.length}
             isInstalled={pwa.isInstalled}
             onTriggerInstall={() => void pwa.triggerInstall()}
             onExportJson={handleExportJson}
@@ -1216,8 +1323,12 @@ export function App() {
       </nav>
 
       <EntriesDrawer
+        key={`${drawerOpen}-${drawerInitialView}`}
         open={drawerOpen}
-        entries={entries}
+        initialView={drawerInitialView}
+        isAdmin={isAdmin}
+        entries={activeEntries}
+        archivedEntries={archivedEntries}
         activeEntryId={form.id}
         classifications={classifications}
         onClose={() => setDrawerOpen(false)}
@@ -1227,6 +1338,8 @@ export function App() {
           setShareTargetEntry(entry);
         }}
         onDeleteEntry={handleDeleteEntry}
+        onRestoreEntry={handleRestoreEntry}
+        onPermanentDeleteEntry={handlePermanentDeleteEntry}
         onExportJson={handleExportJson}
       />
 

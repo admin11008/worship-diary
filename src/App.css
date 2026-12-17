@@ -2494,3 +2494,31 @@
   height: 100%;
   border: 0;
 }
+
+/* Archive Box Drawer & Admin Global Archive */
+.drawer-tabs-row {
+  padding: 10px 20px 0;
+  display: flex;
+  gap: 8px;
+}
+
+.admin-entry-row {
+  padding: 10px 12px;
+}
+
+.admin-entry-open-btn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.admin-entry-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

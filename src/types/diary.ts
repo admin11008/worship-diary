@@ -32,6 +32,8 @@ export interface WorshipDiaryEntry {
   announcement: string;
   createdAt: string;
   updatedAt: string;
+  createdTs?: unknown;
+  deletedAt?: string;
   driveDocId?: string;
   ownerUid?: string;
   ownerEmail?: string;

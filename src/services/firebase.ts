@@ -26,6 +26,7 @@ import {
   initializeFirestore,
   onSnapshot,
   query,
+  serverTimestamp,
   setDoc,
   where,
   type Firestore,
@@ -41,6 +42,31 @@ import type {
 
 export const ADMIN_EMAIL = 'admin11008@gmail.com';
 export const ADMIN_UID = 'Dnerf5WbojRfxh05vrTRsfxdk7M2';
+export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+export const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+export function isEntryOlderThan7Days(entry: WorshipDiaryEntry): boolean {
+  const raw = entry.createdAt || entry.updatedAt;
+  if (!raw) return false;
+  const parsed = Date.parse(raw);
+  if (Number.isNaN(parsed)) return false;
+  return Date.now() - parsed >= SEVEN_DAYS_MS;
+}
+
+export function isArchivedEntryExpired(entry: WorshipDiaryEntry): boolean {
+  if (!entry.deletedAt) return false;
+  const parsed = Date.parse(entry.deletedAt);
+  if (Number.isNaN(parsed)) return false;
+  return Date.now() - parsed >= THIRTY_DAYS_MS;
+}
+
+export function getArchiveDaysRemaining(entry: WorshipDiaryEntry): number {
+  if (!entry.deletedAt) return 30;
+  const parsed = Date.parse(entry.deletedAt);
+  if (Number.isNaN(parsed)) return 30;
+  const remainingMs = THIRTY_DAYS_MS - (Date.now() - parsed);
+  return Math.max(0, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
+}
 
 export function isAdminUser(user: User | null): boolean {
   if (!user) return false;
@@ -171,13 +197,48 @@ export async function saveDiaryEntryToCloud(
   ownerName?: string | null
 ): Promise<void> {
   if (!db) return;
+  const payload: Record<string, unknown> = {
+    ...entry,
+    ownerUid: uid,
+    ownerEmail: (ownerEmail || entry.ownerEmail || '').toLowerCase(),
+    ownerName: ownerName || entry.ownerName || '',
+  };
+  if (!entry.createdTs) {
+    payload.createdTs = serverTimestamp();
+  }
+  await setDoc(doc(db, 'users', uid, 'diaryEntries', entry.id), payload, {
+    merge: true,
+  });
+}
+
+export async function archiveDiaryEntryInCloud(
+  uid: string,
+  entry: WorshipDiaryEntry
+): Promise<void> {
+  if (!db) return;
+  const targetUid = entry.ownerUid || uid;
   await setDoc(
-    doc(db, 'users', uid, 'diaryEntries', entry.id),
+    doc(db, 'users', targetUid, 'diaryEntries', entry.id),
     {
       ...entry,
-      ownerUid: uid,
-      ownerEmail: (ownerEmail || entry.ownerEmail || '').toLowerCase(),
-      ownerName: ownerName || entry.ownerName || '',
+      deletedAt: entry.deletedAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
+}
+
+export async function restoreDiaryEntryInCloud(
+  uid: string,
+  entry: WorshipDiaryEntry
+): Promise<void> {
+  if (!db) return;
+  const targetUid = entry.ownerUid || uid;
+  await setDoc(
+    doc(db, 'users', targetUid, 'diaryEntries', entry.id),
+    {
+      deletedAt: '',
+      updatedAt: new Date().toISOString(),
     },
     { merge: true }
   );

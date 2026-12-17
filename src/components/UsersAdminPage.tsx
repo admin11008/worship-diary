@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   Calendar,
   Eye,
+  FolderOpen,
+  RotateCcw,
   Search,
+  Trash2,
   User as UserIcon,
   Users,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  deleteDiaryEntryFromCloud,
+  restoreDiaryEntryInCloud,
   subscribeAllUserProfiles,
   subscribeAllUsersDiaryEntries,
 } from '../services/firebase';
@@ -17,15 +23,18 @@ import { formatReadableDate } from '../utils/format';
 interface UsersAdminPageProps {
   currentUser: User;
   onInspectEntry: (entry: WorshipDiaryEntry) => void;
+  onToast: (message: string) => void;
 }
 
 export function UsersAdminPage({
   currentUser,
   onInspectEntry,
+  onToast,
 }: UsersAdminPageProps) {
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [allEntries, setAllEntries] = useState<WorshipDiaryEntry[]>([]);
   const [selectedScope, setSelectedScope] = useState<'ALL' | 'MYSELF' | string>('ALL');
+  const [boxFilter, setBoxFilter] = useState<'active' | 'archive'>('active');
   const [userSearch, setUserSearch] = useState('');
   const [entrySearch, setEntrySearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -67,6 +76,23 @@ export function UsersAdminPage({
     return map;
   }, [profiles]);
 
+  const boxEntries = useMemo(
+    () =>
+      allEntries.filter((e) =>
+        boxFilter === 'archive' ? Boolean(e.deletedAt) : !e.deletedAt
+      ),
+    [allEntries, boxFilter]
+  );
+
+  const activeTotalCount = useMemo(
+    () => allEntries.filter((e) => !e.deletedAt).length,
+    [allEntries]
+  );
+  const archiveTotalCount = useMemo(
+    () => allEntries.filter((e) => Boolean(e.deletedAt)).length,
+    [allEntries]
+  );
+
   const filteredProfiles = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
     if (!q) return profiles;
@@ -79,7 +105,7 @@ export function UsersAdminPage({
 
   const visibleEntries = useMemo(() => {
     const q = entrySearch.trim().toLowerCase();
-    return [...allEntries]
+    return [...boxEntries]
       .filter((entry) => {
         if (selectedScope === 'MYSELF') {
           return entry.ownerUid === currentUser.uid;
@@ -111,7 +137,7 @@ export function UsersAdminPage({
           (b.date || '').localeCompare(a.date || '') ||
           (b.updatedAt || '').localeCompare(a.updatedAt || '')
       );
-  }, [allEntries, selectedScope, currentUser.uid, entrySearch]);
+  }, [boxEntries, selectedScope, currentUser.uid, entrySearch]);
 
   const selectedLabel = useMemo(() => {
     if (selectedScope === 'ALL') return 'All Users';
@@ -119,6 +145,25 @@ export function UsersAdminPage({
     const prof = profileMap.get(selectedScope);
     return prof ? prof.displayName || prof.email : 'Selected User';
   }, [selectedScope, profileMap]);
+
+  const handleRestore = async (entry: WorshipDiaryEntry) => {
+    const ownerUid = entry.ownerUid || currentUser.uid;
+    await restoreDiaryEntryInCloud(ownerUid, entry);
+    onToast('Entry restored');
+  };
+
+  const handleDeleteForever = async (entry: WorshipDiaryEntry) => {
+    if (
+      !window.confirm(
+        `Permanently delete "${entry.sermonTitle || 'this entry'}"?`
+      )
+    ) {
+      return;
+    }
+    const ownerUid = entry.ownerUid || currentUser.uid;
+    await deleteDiaryEntryFromCloud(ownerUid, entry.id);
+    onToast('Entry deleted permanently');
+  };
 
   return (
     <div className="admin-users-wrap">
@@ -130,9 +175,30 @@ export function UsersAdminPage({
               <h3>Users & Diary Records</h3>
               <p className="card-panel-sub">
                 {profiles.length} logged-in {profiles.length === 1 ? 'user' : 'users'} •{' '}
-                {allEntries.length} total entries • Live updates active
+                {activeTotalCount} active • {archiveTotalCount} archived • Live updates
               </p>
             </div>
+          </div>
+
+          <div className="posts-filter-pills">
+            <button
+              type="button"
+              className={`scope-pill scope-pill--sm ${
+                boxFilter === 'active' ? 'scope-pill--active' : ''
+              }`}
+              onClick={() => setBoxFilter('active')}
+            >
+              <FolderOpen size={13} /> Active ({activeTotalCount})
+            </button>
+            <button
+              type="button"
+              className={`scope-pill scope-pill--sm ${
+                boxFilter === 'archive' ? 'scope-pill--active' : ''
+              }`}
+              onClick={() => setBoxFilter('archive')}
+            >
+              <Archive size={13} /> Archive Box ({archiveTotalCount})
+            </button>
           </div>
         </div>
 
@@ -143,7 +209,7 @@ export function UsersAdminPage({
             className={`scope-pill ${selectedScope === 'ALL' ? 'scope-pill--active' : ''}`}
             onClick={() => setSelectedScope('ALL')}
           >
-            <Users size={14} /> All ({allEntries.length})
+            <Users size={14} /> All ({boxEntries.length})
           </button>
 
           <button
@@ -154,7 +220,7 @@ export function UsersAdminPage({
             onClick={() => setSelectedScope('MYSELF')}
           >
             <UserIcon size={14} /> Myself (
-            {allEntries.filter((e) => e.ownerUid === currentUser.uid).length})
+            {boxEntries.filter((e) => e.ownerUid === currentUser.uid).length})
           </button>
         </div>
 
@@ -178,7 +244,7 @@ export function UsersAdminPage({
                 <div className="drawer-empty">No signed-in users found yet.</div>
               ) : (
                 filteredProfiles.map((prof) => {
-                  const count = allEntries.filter((e) => e.ownerUid === prof.uid).length;
+                  const count = boxEntries.filter((e) => e.ownerUid === prof.uid).length;
                   const active = selectedScope === prof.uid;
                   return (
                     <button
@@ -216,7 +282,9 @@ export function UsersAdminPage({
           <div className="admin-entries-col">
             <div className="admin-entries-head">
               <div>
-                <strong>{selectedLabel}</strong>
+                <strong>
+                  {selectedLabel} — {boxFilter === 'archive' ? 'Archive Box' : 'Active'}
+                </strong>
                 <span className="admin-entries-count">
                   {visibleEntries.length}{' '}
                   {visibleEntries.length === 1 ? 'entry' : 'entries'}
@@ -237,7 +305,11 @@ export function UsersAdminPage({
               {loading ? (
                 <div className="drawer-empty">Loading records...</div>
               ) : visibleEntries.length === 0 ? (
-                <div className="drawer-empty">No diary entries in this view.</div>
+                <div className="drawer-empty">
+                  {boxFilter === 'archive'
+                    ? 'No archived entries in this view.'
+                    : 'No diary entries in this view.'}
+                </div>
               ) : (
                 visibleEntries.map((entry) => {
                   const ownerProfile = entry.ownerUid
@@ -250,13 +322,15 @@ export function UsersAdminPage({
                     entry.ownerEmail ||
                     'Member';
                   return (
-                    <button
+                    <div
                       key={`${entry.ownerUid || 'u'}-${entry.id}`}
-                      type="button"
-                      className="recent-row"
-                      onClick={() => onInspectEntry(entry)}
+                      className="recent-row admin-entry-row"
                     >
-                      <div className="recent-row-main">
+                      <button
+                        type="button"
+                        className="admin-entry-open-btn"
+                        onClick={() => onInspectEntry(entry)}
+                      >
                         <div className="recent-row-badges">
                           <span className="entry-badge">
                             {entry.classification || 'Service'}
@@ -265,6 +339,9 @@ export function UsersAdminPage({
                             <Calendar size={12} /> {formatReadableDate(entry.date)}
                           </span>
                           <span className="owner-tag">{ownerLabel}</span>
+                          {entry.deletedAt && (
+                            <span className="hidden-badge">Archived</span>
+                          )}
                         </div>
                         <div className="recent-row-title">
                           {entry.sermonTitle || 'Untitled Sermon'}
@@ -278,11 +355,38 @@ export function UsersAdminPage({
                             .filter(Boolean)
                             .join(' • ') || 'Tap to view full entry'}
                         </div>
+                      </button>
+
+                      <div className="admin-entry-actions">
+                        <button
+                          type="button"
+                          className="btn-secondary btn-xs"
+                          onClick={() => onInspectEntry(entry)}
+                        >
+                          <Eye size={13} /> Open
+                        </button>
+                        {boxFilter === 'archive' && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-secondary btn-xs"
+                              title="Restore entry"
+                              onClick={() => void handleRestore(entry)}
+                            >
+                              <RotateCcw size={13} /> Restore
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn--danger"
+                              title="Delete permanently"
+                              onClick={() => void handleDeleteForever(entry)}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </>
+                        )}
                       </div>
-                      <span className="btn-secondary btn-xs">
-                        <Eye size={13} /> Open
-                      </span>
-                    </button>
+                    </div>
                   );
                 })
               )}

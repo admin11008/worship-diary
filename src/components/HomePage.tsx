@@ -1,13 +1,10 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowRight,
-  BookOpen,
   Calendar,
   Clock,
-  Download,
   Eye,
   EyeOff,
-  FilePlus2,
   History,
   Inbox,
   Pencil,
@@ -29,7 +26,6 @@ interface HomePageProps {
   selectedPostId: string | null;
   entries: WorshipDiaryEntry[];
   sharedCount: number;
-  isInstalled: boolean;
   onSelectPost: (postId: string | null) => void;
   onCreatePost: () => void;
   onEditPost: (post: WorshipPost) => void;
@@ -40,7 +36,6 @@ interface HomePageProps {
   onOpenShared: () => void;
   onSelectEntry: (entry: WorshipDiaryEntry) => void;
   onOpenSettings: () => void;
-  onTriggerInstall: () => void;
 }
 
 function getPostTimestamp(post: WorshipPost): number {
@@ -67,7 +62,6 @@ export function HomePage({
   selectedPostId,
   entries,
   sharedCount,
-  isInstalled,
   onSelectPost,
   onCreatePost,
   onEditPost,
@@ -78,7 +72,6 @@ export function HomePage({
   onOpenShared,
   onSelectEntry,
   onOpenSettings,
-  onTriggerInstall,
 }: HomePageProps) {
   const [postFilter, setPostFilter] = useState<'upcoming' | 'passed'>('upcoming');
 
@@ -137,8 +130,6 @@ export function HomePage({
         b.updatedAt.localeCompare(a.updatedAt)
     )
     .slice(0, 5);
-
-  const greetingName = user?.displayName || user?.email?.split('@')[0] || 'Friend';
 
   return (
     <div className="home-wrap">
@@ -268,38 +259,6 @@ export function HomePage({
             ))}
           </div>
         )}
-      </section>
-
-      {/* Welcome Hero Card */}
-      <section className="hero-card">
-        <div className="hero-top">
-          <div className="hero-icon-badge">
-            <PrayerHandsIcon size={28} />
-          </div>
-          <div>
-            <span className="hero-eyebrow">Worship Companion</span>
-            <h2 className="hero-title">Welcome, {greetingName}</h2>
-            <p className="hero-sub">
-              Record service logs, songs, sermon notes, announcements, and audio in your Worship Diary.
-            </p>
-          </div>
-        </div>
-
-        <div className="hero-actions">
-          <button type="button" className="btn-primary" onClick={onOpenDiaryNew}>
-            <FilePlus2 size={16} /> New Diary Entry
-          </button>
-
-          <button type="button" className="btn-secondary" onClick={onOpenDiaryTab}>
-            <BookOpen size={16} /> Open Diary
-          </button>
-
-          {!isInstalled && (
-            <button type="button" className="btn-secondary" onClick={onTriggerInstall}>
-              <Download size={16} /> Install App
-            </button>
-          )}
-        </div>
       </section>
 
       {/* Summary Stats */}

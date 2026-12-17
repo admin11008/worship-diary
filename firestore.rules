@@ -18,7 +18,9 @@ service cloud.firestore {
     //
     // Collection: users/{userId}/diaryEntries/{entryId}
     // Document ID: {entryId} (client-generated UUID / entry identifier)
-    // Access: Owner full CRUD, Admin read (including collectionGroup 'diaryEntries')
+    // Access: Owner CRUD (7-day edit/delete limit; archived entries may be restored
+    //         or permanently deleted/purged at any time), Admin full CRUD with no time
+    //         limits (including collectionGroup 'diaryEntries' read)
     // Fields (from src/types/diary.ts -> WorshipDiaryEntry):
     //   - id: string (required, immutable, must equal {entryId}, 1..128 chars)
     //   - writer: string (optional, 0..300 chars)
@@ -51,6 +53,8 @@ service cloud.firestore {
     //   - announcement: string (optional, 0..20000 chars)
     //   - createdAt: string (optional, immutable once set, 0..64 chars)
     //   - updatedAt: string (optional, 0..64 chars)
+    //   - createdTs: timestamp (optional, must equal request.time on create, immutable once set)
+    //   - deletedAt: string (optional, 0..64 chars; non-empty ISO timestamp when in Archive Box)
     //   - driveDocId: string (optional, 0..256 chars)
     //   - ownerUid: string (optional, 0..128 chars; if non-empty must match userId)
     //   - ownerEmail: string (optional, 0..320 chars)
@@ -218,6 +222,8 @@ service cloud.firestore {
                'announcement',
                'createdAt',
                'updatedAt',
+               'createdTs',
+               'deletedAt',
                'driveDocId',
                'ownerUid',
                'ownerEmail',
@@ -248,6 +254,8 @@ service cloud.firestore {
              (!('announcement' in data) || (data.announcement is string && data.announcement.size() <= 20000)) &&
              (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             (!('createdTs' in data) || data.createdTs is timestamp) &&
+             (!('deletedAt' in data) || (data.deletedAt is string && data.deletedAt.size() <= 64)) &&
              (!('driveDocId' in data) || (data.driveDocId is string && data.driveDocId.size() <= 256)) &&
              (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128)) &&
              (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 320)) &&
@@ -260,7 +268,22 @@ service cloud.firestore {
 
     function diaryImmutableFieldsUnchanged(data, existing) {
       return (!('id' in existing) || data.id == existing.id) &&
-             (!('createdAt' in existing) || data.createdAt == existing.createdAt);
+             (!('createdAt' in existing) || ('createdAt' in data && data.createdAt == existing.createdAt)) &&
+             (!('createdTs' in existing) || ('createdTs' in data && data.createdTs == existing.createdTs));
+    }
+
+    function isWithin7Days(existing) {
+      return !('createdTs' in existing) ||
+             !(existing.createdTs is timestamp) ||
+             request.time < existing.createdTs + duration.value(7, 'd');
+    }
+
+    function isRestoringArchivedEntry(reqData, existing) {
+      return ('deletedAt' in existing) &&
+             existing.deletedAt is string &&
+             existing.deletedAt != '' &&
+             (!('deletedAt' in reqData) || reqData.deletedAt == '') &&
+             reqData.diff(existing).affectedKeys().hasOnly(['deletedAt', 'updatedAt']);
     }
 
     function isValidSharedEntry(data) {
@@ -387,18 +410,46 @@ service cloud.firestore {
 
     match /users/{userId}/diaryEntries/{entryId} {
       allow read: if isOwner(userId) || isAdmin();
-      allow create: if isOwner(userId) &&
-                       isValidDiaryEntry(request.resource.data, entryId) &&
-                       (!('ownerUid' in request.resource.data) ||
-                        request.resource.data.ownerUid == '' ||
-                        request.resource.data.ownerUid == userId);
-      allow update: if isOwner(userId) &&
-                       isValidDiaryEntry(request.resource.data, entryId) &&
+      allow create: if isValidDiaryEntry(request.resource.data, entryId) &&
+                       (!('createdTs' in request.resource.data) ||
+                        request.resource.data.createdTs == request.time) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           (!('ownerUid' in request.resource.data) ||
+                            request.resource.data.ownerUid == '' ||
+                            request.resource.data.ownerUid == userId)
+                         )
+                       );
+      allow update: if isValidDiaryEntry(request.resource.data, entryId) &&
                        diaryImmutableFieldsUnchanged(request.resource.data, resource.data) &&
-                       (!('ownerUid' in request.resource.data) ||
-                        request.resource.data.ownerUid == '' ||
-                        request.resource.data.ownerUid == userId);
-      allow delete: if isOwner(userId);
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           (!('ownerUid' in request.resource.data) ||
+                            request.resource.data.ownerUid == '' ||
+                            request.resource.data.ownerUid == userId) &&
+                           ('createdTs' in resource.data ||
+                            !('createdTs' in request.resource.data) ||
+                            request.resource.data.createdTs == request.time) &&
+                           (
+                             isWithin7Days(resource.data) ||
+                             isRestoringArchivedEntry(request.resource.data, resource.data)
+                           )
+                         )
+                       );
+      allow delete: if isAdmin() ||
+                       (
+                         isOwner(userId) &&
+                         (
+                           isWithin7Days(resource.data) ||
+                           ('deletedAt' in resource.data &&
+                            resource.data.deletedAt is string &&
+                            resource.data.deletedAt != '')
+                         )
+                       );
     }
 
     match /{path=**}/diaryEntries/{entryId} {
