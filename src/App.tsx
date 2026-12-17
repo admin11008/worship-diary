@@ -268,8 +268,21 @@ export function App() {
 
     const unsubClassifications = subscribeClassifications((cloudList) => {
       if (cloudList && cloudList.length > 0) {
+        if (userIsAdmin && !localStorage.getItem('worship_cls_v3_synced')) {
+          localStorage.setItem('worship_cls_v3_synced', '1');
+          const missing = DEFAULT_CLASSIFICATIONS.filter(
+            (item) => !cloudList.includes(item)
+          );
+          if (missing.length > 0) {
+            const merged = [...cloudList, ...missing];
+            setClassifications(merged);
+            void saveClassificationsToCloud(merged).catch(() => undefined);
+            return;
+          }
+        }
         setClassifications(cloudList);
       } else if (userIsAdmin) {
+        localStorage.setItem('worship_cls_v3_synced', '1');
         void saveClassificationsToCloud(DEFAULT_CLASSIFICATIONS).catch(
           () => undefined
         );

@@ -5,8 +5,8 @@ import {
 } from '../types/diary';
 
 const ENTRIES_KEY = 'worship_diary_entries_v1';
-const CLASSIFICATIONS_KEY = 'worship_diary_classifications_v2';
-const LEGACY_CLASSIFICATIONS_KEY = 'worship_diary_classifications_v1';
+const CLASSIFICATIONS_KEY = 'worship_diary_classifications_v3';
+const LEGACY_CLASSIFICATIONS_KEY = 'worship_diary_classifications_v2';
 const DRIVE_CONFIG_KEY = 'worship_diary_drive_config_v1';
 
 export function loadEntries(): WorshipDiaryEntry[] {

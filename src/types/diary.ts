@@ -140,6 +140,22 @@ export const DEFAULT_CLASSIFICATIONS = [
   'Ascension Day (Afternoon)',
   'Day of Pentecost (Morning)',
   'Day of Pentecost (Afternoon)',
+  'Feast of Trumpets (Morning)',
+  'Feast of Trumpets (Afternoon)',
+  'Day of Atonement (Morning)',
+  'Day of Atonement (Afternoon)',
+  'Feast of Tabernacles (Morning)',
+  'Feast of Tabernacles (Afternoon)',
+  'Last Day of the Feast (Morning)',
+  'Last Day of the Feast (Afternoon)',
+  'Ascension Day of Father Ahnsahnghong (Morning)',
+  'Ascension Day of Father Ahnsahnghong (Afternoon)',
+  'Birthday of Father Ahnsahnghong (Morning)',
+  'Birthday of Father Ahnsahnghong (Afternoon)',
+  'Birthday of Heavenly Mother (Morning)',
+  'Birthday of Heavenly Mother (Afternoon)',
+  "Heavenly Parents' Day",
+  'Special Worship',
 ];
 
 export function createEmptyEntry(): WorshipDiaryEntry {
