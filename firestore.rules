@@ -1,0 +1,209 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users/{userId}/diaryEntries/{entryId}
+    // Document ID: {entryId} (client-generated UUID / entry identifier)
+    // Access: Owner-only (authenticated user whose auth.uid == userId)
+    // Fields (from src/types/diary.ts -> WorshipDiaryEntry):
+    //   - id: string (required, immutable, must equal {entryId}, 1..128 chars)
+    //   - writer: string (optional on partial write, 0..300 chars)
+    //   - presider: string (optional on partial write, 0..300 chars)
+    //   - overseer: string (optional on partial write, 0..300 chars)
+    //   - classification: string (optional on partial write, 0..300 chars)
+    //   - date: string (optional on partial write, '' or YYYY-MM-DD)
+    //   - preparationSongs: list of 4 strings (optional on partial write, each 0..200 chars)
+    //   - standingSong: string (optional on partial write, 0..300 chars)
+    //   - standingPrayer: string (optional on partial write, 0..300 chars)
+    //   - thanksSong: string (optional on partial write, 0..300 chars)
+    //   - thanksPrayer: string (optional on partial write, 0..300 chars)
+    //   - choirSong: string (optional on partial write, 0..300 chars)
+    //   - manager: string (optional on partial write, 0..300 chars)
+    //   - membersList: string (optional on partial write, 0..20000 chars)
+    //   - sermonTitle: string (optional on partial write, 0..500 chars)
+    //   - sermonContent: string (optional on partial write, 0..100000 chars)
+    //   - sermonFiles: list of DriveUploadedFile maps (optional on partial write, max 50 items)
+    //       Each DriveUploadedFile map supports:
+    //         - id: string (1..256 chars)
+    //         - name: string (1..512 chars)
+    //         - mimeType: string (0..256 chars)
+    //         - size: number (>= 0)
+    //         - webViewLink: string (http(s) URL, <= 2048 chars)
+    //         - webContentLink: string (optional, http(s) URL, <= 2048 chars)
+    //         - uploadedAt: string (ISO 8601 timestamp, <= 64 chars)
+    //         - driveFolderId: string (optional, <= 256 chars)
+    //   - closingSong: string (optional on partial write, 0..300 chars)
+    //   - closingPrayer: string (optional on partial write, 0..300 chars)
+    //   - announcement: string (optional on partial write, 0..20000 chars)
+    //   - createdAt: string (optional on partial write, immutable once set, ISO 8601 timestamp)
+    //   - updatedAt: string (optional on partial write, ISO 8601 timestamp)
+    //
+    // Note: Parent users/{userId} documents are not created by the app and
+    // remain denied by the default-deny rule below.
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() <= 2048 &&
+             (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidIsoTimestamp(value) {
+      return value is string &&
+             value.size() <= 64 &&
+             value.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})?$');
+    }
+
+    function isValidCalendarDate(value) {
+      return value is string &&
+             value.size() <= 32 &&
+             (value == '' || value.matches('^\\d{4}-\\d{2}-\\d{2}$'));
+    }
+
+    function isValidPreparationSongs(songs) {
+      return songs is list &&
+             songs.size() == 4 &&
+             songs[0] is string && songs[0].size() <= 200 &&
+             songs[1] is string && songs[1].size() <= 200 &&
+             songs[2] is string && songs[2].size() <= 200 &&
+             songs[3] is string && songs[3].size() <= 200;
+    }
+
+    function isValidDriveFile(file) {
+      return file is map &&
+             file.keys().hasOnly([
+               'id',
+               'name',
+               'mimeType',
+               'size',
+               'webViewLink',
+               'webContentLink',
+               'uploadedAt',
+               'driveFolderId'
+             ]) &&
+             isValidOptionalString(file, 'id', 1, 256) &&
+             isValidOptionalString(file, 'name', 1, 512) &&
+             isValidOptionalString(file, 'mimeType', 0, 256) &&
+             (!('size' in file) || (file['size'] is number && file['size'] >= 0)) &&
+             (!('webViewLink' in file) || isValidUrl(file.webViewLink)) &&
+             (!('webContentLink' in file) || isValidUrl(file.webContentLink)) &&
+             (!('uploadedAt' in file) || isValidIsoTimestamp(file.uploadedAt)) &&
+             isValidOptionalString(file, 'driveFolderId', 0, 256);
+    }
+
+    function isValidSermonFiles(files) {
+      return files is list &&
+             files.size() <= 50 &&
+             (files.size() == 0 || isValidDriveFile(files[0]));
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidDiaryEntry(data, entryId) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'writer',
+               'presider',
+               'overseer',
+               'classification',
+               'date',
+               'preparationSongs',
+               'standingSong',
+               'standingPrayer',
+               'thanksSong',
+               'thanksPrayer',
+               'choirSong',
+               'manager',
+               'membersList',
+               'sermonTitle',
+               'sermonContent',
+               'sermonFiles',
+               'closingSong',
+               'closingPrayer',
+               'announcement',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             'id' in data &&
+             data.id is string &&
+             data.id == entryId &&
+             data.id.size() > 0 &&
+             data.id.size() <= 128 &&
+             isValidOptionalString(data, 'writer', 0, 300) &&
+             isValidOptionalString(data, 'presider', 0, 300) &&
+             isValidOptionalString(data, 'overseer', 0, 300) &&
+             isValidOptionalString(data, 'classification', 0, 300) &&
+             (!('date' in data) || isValidCalendarDate(data.date)) &&
+             (!('preparationSongs' in data) || isValidPreparationSongs(data.preparationSongs)) &&
+             isValidOptionalString(data, 'standingSong', 0, 300) &&
+             isValidOptionalString(data, 'standingPrayer', 0, 300) &&
+             isValidOptionalString(data, 'thanksSong', 0, 300) &&
+             isValidOptionalString(data, 'thanksPrayer', 0, 300) &&
+             isValidOptionalString(data, 'choirSong', 0, 300) &&
+             isValidOptionalString(data, 'manager', 0, 300) &&
+             isValidOptionalString(data, 'membersList', 0, 20000) &&
+             isValidOptionalString(data, 'sermonTitle', 0, 500) &&
+             isValidOptionalString(data, 'sermonContent', 0, 100000) &&
+             (!('sermonFiles' in data) || isValidSermonFiles(data.sermonFiles)) &&
+             isValidOptionalString(data, 'closingSong', 0, 300) &&
+             isValidOptionalString(data, 'closingPrayer', 0, 300) &&
+             isValidOptionalString(data, 'announcement', 0, 20000) &&
+             (!('createdAt' in data) || isValidIsoTimestamp(data.createdAt)) &&
+             (!('updatedAt' in data) || isValidIsoTimestamp(data.updatedAt));
+    }
+
+    function diaryImmutableFieldsUnchanged(data, existing) {
+      return (!('id' in existing) || data.id == existing.id) &&
+             (!('createdAt' in existing) || data.createdAt == existing.createdAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId}/diaryEntries/{entryId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidDiaryEntry(request.resource.data, entryId);
+      allow update: if isOwner(userId) &&
+                       isValidDiaryEntry(request.resource.data, entryId) &&
+                       diaryImmutableFieldsUnchanged(request.resource.data, resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    // Deny all other paths by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
