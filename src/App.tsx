@@ -16,6 +16,7 @@ import {
   Save,
   Settings as SettingsIcon,
   Share2,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
@@ -55,9 +56,11 @@ import {
   isUserBlocked,
   logoutUser,
   restoreDiaryEntryInCloud,
+  saveClassificationsToCloud,
   saveDiaryEntryToCloud,
   savePostToCloud,
   subscribeBlockedStatus,
+  subscribeClassifications,
   subscribePosts,
   subscribeSharedWithMeEntries,
   subscribeUserDiaryEntries,
@@ -70,6 +73,7 @@ import {
   saveEntries,
 } from './services/storage';
 import {
+  DEFAULT_CLASSIFICATIONS,
   createEmptyEntry,
   type SharedEntryRecord,
   type WorshipDiaryEntry,
@@ -131,8 +135,11 @@ export function App() {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const [addingClassification, setAddingClassification] = useState(false);
-  const [newClassificationText, setNewClassificationText] = useState('');
+  const [classificationMode, setClassificationMode] = useState<'none' | 'add' | 'edit'>(
+    'none'
+  );
+  const [classificationDraft, setClassificationDraft] = useState('');
+  const [editingClassificationOld, setEditingClassificationOld] = useState('');
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerInitialView, setDrawerInitialView] = useState<'active' | 'archive'>(
@@ -259,6 +266,16 @@ export function App() {
 
     const unsubPosts = subscribePosts(isAdminUser(user), setPosts);
 
+    const unsubClassifications = subscribeClassifications((cloudList) => {
+      if (cloudList && cloudList.length > 0) {
+        setClassifications(cloudList);
+      } else if (userIsAdmin) {
+        void saveClassificationsToCloud(DEFAULT_CLASSIFICATIONS).catch(
+          () => undefined
+        );
+      }
+    });
+
     const unsubBlocked = !isAdminUser(user)
       ? subscribeBlockedStatus(user.uid, () => {
           void logoutUser();
@@ -271,6 +288,7 @@ export function App() {
       unsubEntries();
       unsubShared();
       unsubPosts();
+      unsubClassifications();
       unsubBlocked();
     };
   }, [user, showToast]);
@@ -425,19 +443,58 @@ export function App() {
     setIsEditing(true);
     setViewingSharedNotice(null);
     setHasUnsavedChanges(false);
-    setAddingClassification(false);
+    setClassificationMode('none');
     setActiveTab('diary');
   };
 
-  const handleAddClassification = () => {
-    const trimmed = newClassificationText.trim();
+  const handleSaveClassification = () => {
+    if (!isAdmin) return;
+    const trimmed = classificationDraft.trim();
     if (!trimmed) return;
-    if (!classifications.includes(trimmed)) {
-      setClassifications((prev) => [...prev, trimmed]);
+
+    let nextList: string[];
+    if (classificationMode === 'edit') {
+      const mapped = classifications.map((item) =>
+        item === editingClassificationOld ? trimmed : item
+      );
+      nextList = Array.from(new Set(mapped));
+    } else {
+      nextList = classifications.includes(trimmed)
+        ? classifications
+        : [...classifications, trimmed];
     }
+
+    setClassifications(nextList);
     updateField('classification', trimmed);
-    setNewClassificationText('');
-    setAddingClassification(false);
+    setClassificationDraft('');
+    setEditingClassificationOld('');
+    setClassificationMode('none');
+    void saveClassificationsToCloud(nextList)
+      .then(() => {
+        showToast(
+          classificationMode === 'edit'
+            ? 'Classification updated'
+            : 'Classification added'
+        );
+      })
+      .catch(() => showToast('Failed to save classification'));
+  };
+
+  const handleRemoveClassification = () => {
+    if (!isAdmin) return;
+    const target = form.classification;
+    if (!target || classifications.length <= 1) return;
+    if (!window.confirm(`Remove "${target}" from Worship Classification list?`)) {
+      return;
+    }
+
+    const nextList = classifications.filter((item) => item !== target);
+    setClassifications(nextList);
+    updateField('classification', nextList[0] || '');
+    setClassificationMode('none');
+    void saveClassificationsToCloud(nextList)
+      .then(() => showToast('Classification removed'))
+      .catch(() => showToast('Failed to remove classification'));
   };
 
   const handleSelectEntry = (entry: WorshipDiaryEntry, notice?: string) => {
@@ -445,7 +502,7 @@ export function App() {
     setIsEditing(false);
     setViewingSharedNotice(notice || null);
     setHasUnsavedChanges(false);
-    setAddingClassification(false);
+    setClassificationMode('none');
     setActiveTab('diary');
   };
 
@@ -985,29 +1042,77 @@ export function App() {
                   <div className="field-block">
                     <div className="label-row">
                       <span className="field-label">Worship Classification</span>
-                      {isEditing && (
-                        <button
-                          type="button"
-                          className="btn-link-sm no-print"
-                          onClick={() => setAddingClassification((v) => !v)}
-                        >
-                          <Plus size={13} /> {addingClassification ? 'Cancel' : 'Add'}
-                        </button>
+                      {isAdmin && isEditing && (
+                        <div className="cls-admin-actions no-print">
+                          {classificationMode !== 'none' ? (
+                            <button
+                              type="button"
+                              className="btn-link-sm"
+                              onClick={() => {
+                                setClassificationMode('none');
+                                setClassificationDraft('');
+                                setEditingClassificationOld('');
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-link-sm"
+                                onClick={() => {
+                                  setClassificationMode('add');
+                                  setClassificationDraft('');
+                                  setEditingClassificationOld('');
+                                }}
+                              >
+                                <Plus size={13} /> Add
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-link-sm"
+                                disabled={!form.classification}
+                                onClick={() => {
+                                  setClassificationMode('edit');
+                                  setEditingClassificationOld(form.classification);
+                                  setClassificationDraft(form.classification);
+                                }}
+                              >
+                                <Pencil size={12} /> Edit
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-link-sm btn-link-sm--danger"
+                                disabled={
+                                  !form.classification || classifications.length <= 1
+                                }
+                                onClick={handleRemoveClassification}
+                              >
+                                <Trash2 size={12} /> Remove
+                              </button>
+                            </>
+                          )}
+                        </div>
                       )}
                     </div>
 
-                    {addingClassification ? (
+                    {isAdmin && classificationMode !== 'none' ? (
                       <div className="inline-add-row">
                         <input
                           type="text"
                           className="field-input"
-                          placeholder="New classification name..."
-                          value={newClassificationText}
-                          onChange={(e) => setNewClassificationText(e.target.value)}
+                          placeholder={
+                            classificationMode === 'edit'
+                              ? 'Edit classification name...'
+                              : 'New classification name...'
+                          }
+                          value={classificationDraft}
+                          onChange={(e) => setClassificationDraft(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              handleAddClassification();
+                              handleSaveClassification();
                             }
                           }}
                           autoFocus
@@ -1015,9 +1120,9 @@ export function App() {
                         <button
                           type="button"
                           className="btn-primary btn-sm"
-                          onClick={handleAddClassification}
+                          onClick={handleSaveClassification}
                         >
-                          Add
+                          {classificationMode === 'edit' ? 'Save' : 'Add'}
                         </button>
                       </div>
                     ) : (
@@ -1027,7 +1132,11 @@ export function App() {
                         disabled={!isEditing}
                         onChange={(e) => updateField('classification', e.target.value)}
                       >
-                        {classifications.map((cls) => (
+                        {(form.classification &&
+                        !classifications.includes(form.classification)
+                          ? [form.classification, ...classifications]
+                          : classifications
+                        ).map((cls) => (
                           <option key={cls} value={cls}>
                             {cls}
                           </option>

@@ -113,6 +113,14 @@ service cloud.firestore {
     //   - createdAt: string (optional, immutable once set, 0..64 chars)
     //   - updatedAt: string (optional, 0..64 chars)
     //
+    // Collection: appConfig/{configId} (Admin-managed App Configuration)
+    // Document ID: {configId} ('worshipClassifications')
+    // Access: Authenticated non-blocked users or Admin can read;
+    //         Admin can create, update, and delete 'worshipClassifications'.
+    // Fields:
+    //   - items: list of classification strings (required, max 200 items)
+    //   - updatedAt: string (optional, 0..64 chars)
+    //
     // Note: Parent users/{userId} documents are not created by the app and
     // remain denied by the default-deny rule below.
     //
@@ -428,6 +436,15 @@ service cloud.firestore {
              (!('createdAt' in existing) || ('createdAt' in data && data.createdAt == existing.createdAt));
     }
 
+    function isValidClassificationsConfig(data) {
+      return data is map &&
+             data.keys().hasOnly(['items', 'updatedAt']) &&
+             'items' in data &&
+             data.items is list &&
+             data.items.size() <= 200 &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -540,6 +557,14 @@ service cloud.firestore {
                        isValidPost(request.resource.data, postId) &&
                        postImmutableFieldsUnchanged(request.resource.data, resource.data);
       allow delete: if isAdmin();
+    }
+
+    match /appConfig/{configId} {
+      allow read: if isAuthenticated() && (isAdmin() || isNotBlocked());
+      allow create, update: if configId == 'worshipClassifications' &&
+                               isAdmin() &&
+                               isValidClassificationsConfig(request.resource.data);
+      allow delete: if configId == 'worshipClassifications' && isAdmin();
     }
 
     // Deny all other paths by default

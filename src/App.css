@@ -185,6 +185,22 @@
   margin-left: auto;
 }
 
+.cls-admin-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.btn-link-sm--danger {
+  color: var(--danger);
+}
+
+.btn-link-sm:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  text-decoration: none;
+}
+
 .icon-btn {
   width: 34px;
   height: 34px;

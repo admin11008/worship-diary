@@ -5,7 +5,8 @@ import {
 } from '../types/diary';
 
 const ENTRIES_KEY = 'worship_diary_entries_v1';
-const CLASSIFICATIONS_KEY = 'worship_diary_classifications_v1';
+const CLASSIFICATIONS_KEY = 'worship_diary_classifications_v2';
+const LEGACY_CLASSIFICATIONS_KEY = 'worship_diary_classifications_v1';
 const DRIVE_CONFIG_KEY = 'worship_diary_drive_config_v1';
 
 export function loadEntries(): WorshipDiaryEntry[] {
@@ -25,6 +26,7 @@ export function saveEntries(entries: WorshipDiaryEntry[]): void {
 
 export function loadClassifications(): string[] {
   try {
+    localStorage.removeItem(LEGACY_CLASSIFICATIONS_KEY);
     const raw = localStorage.getItem(CLASSIFICATIONS_KEY);
     if (!raw) return DEFAULT_CLASSIFICATIONS;
     const parsed = JSON.parse(raw) as string[];

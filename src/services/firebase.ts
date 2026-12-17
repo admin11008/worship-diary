@@ -553,3 +553,39 @@ export async function restoreBlockedUserByAdmin(uid: string): Promise<void> {
   if (!db) throw new Error('Database not initialized.');
   await deleteDoc(doc(db, 'blockedUsers', uid));
 }
+
+export function subscribeClassifications(
+  onData: (items: string[] | null) => void
+): Unsubscribe {
+  if (!db) return () => undefined;
+  return onSnapshot(
+    doc(db, 'appConfig', 'worshipClassifications'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const data = snap.data() as { items?: unknown };
+      if (Array.isArray(data.items)) {
+        const cleaned = data.items
+          .map((x) => (typeof x === 'string' ? x.trim() : ''))
+          .filter(Boolean);
+        onData(cleaned);
+      } else {
+        onData(null);
+      }
+    },
+    () => undefined
+  );
+}
+
+export async function saveClassificationsToCloud(items: string[]): Promise<void> {
+  if (!db) throw new Error('Database not initialized.');
+  const cleaned = Array.from(
+    new Set(items.map((x) => x.trim()).filter(Boolean))
+  );
+  await setDoc(doc(db, 'appConfig', 'worshipClassifications'), {
+    items: cleaned,
+    updatedAt: new Date().toISOString(),
+  });
+}
