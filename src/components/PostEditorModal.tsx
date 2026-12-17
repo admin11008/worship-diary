@@ -1,7 +1,18 @@
-import { useRef, useState } from 'react';
-import { Eye, EyeOff, Image as ImageIcon, Upload, X } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import {
+  Code2,
+  Eye,
+  EyeOff,
+  Image as ImageIcon,
+  Link2,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import type { WorshipPost } from '../types/diary';
 import { uploadPostImageToAdminDrive } from '../services/driveBridge';
+import { extractUniqueUrls, toEmbedInfo } from '../utils/links';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
 
 interface PostEditorModalProps {
@@ -28,10 +39,14 @@ function getDefaultDateAndTime(): { date: string; time: string } {
   const now = new Date();
   const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
+  const dd = String(todayDay(now)).padStart(2, '0');
   const hh = String(now.getHours()).padStart(2, '0');
   const min = String(now.getMinutes()).padStart(2, '0');
   return { date: `${yyyy}-${mm}-${dd}`, time: `${hh}:${min}` };
+}
+
+function todayDay(d: Date): number {
+  return d.getDate();
 }
 
 export function PostEditorModal({
@@ -46,6 +61,10 @@ export function PostEditorModal({
   const [title, setTitle] = useState(initialPost?.title || '');
   const [content, setContent] = useState(initialPost?.content || '');
   const [imageUrl, setImageUrl] = useState(initialPost?.imageUrl || '');
+  const [embedUrls, setEmbedUrls] = useState<string[]>(
+    initialPost?.embedUrls || []
+  );
+  const [customEmbedInput, setCustomEmbedInput] = useState('');
   const [date, setDate] = useState(initialPost?.date || defaults.date);
   const [time, setTime] = useState(initialPost?.time || defaults.time);
   const [visible, setVisible] = useState(initialPost ? initialPost.visible : true);
@@ -54,7 +73,28 @@ export function PostEditorModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const detectedLinks = useMemo(() => extractUniqueUrls(content), [content]);
+
   if (!open) return null;
+
+  const toggleEmbedUrl = (url: string) => {
+    setEmbedUrls((prev) =>
+      prev.includes(url) ? prev.filter((u) => u !== url) : [...prev, url].slice(0, 10)
+    );
+  };
+
+  const handleAddCustomEmbed = () => {
+    const cleaned = customEmbedInput.trim();
+    if (!/^https?:\/\//i.test(cleaned)) {
+      setError('Embed URL must start with http:// or https://');
+      return;
+    }
+    setError(null);
+    if (!embedUrls.includes(cleaned)) {
+      setEmbedUrls((prev) => [...prev, cleaned].slice(0, 10));
+    }
+    setCustomEmbedInput('');
+  };
 
   const handleImageFile = async (file: File) => {
     setError(null);
@@ -84,6 +124,7 @@ export function PostEditorModal({
         title: title.trim(),
         content: content.trim(),
         imageUrl: normalizeImageInput(imageUrl),
+        embedUrls: embedUrls.filter((u) => /^https?:\/\//i.test(u)).slice(0, 10),
         date,
         time,
         visible,
@@ -101,6 +142,7 @@ export function PostEditorModal({
   };
 
   const previewUrl = normalizeImageInput(imageUrl);
+  const extraManualEmbeds = embedUrls.filter((u) => !detectedLinks.includes(u));
 
   return (
     <div
@@ -143,7 +185,9 @@ export function PostEditorModal({
           </label>
 
           <div className="field-block">
-            <span className="field-label">Photo (Upload Image or Paste Image / YouTube Link)</span>
+            <span className="field-label">
+              Photo (Upload Image or Paste Image / YouTube Link)
+            </span>
             <div className="inline-add-row">
               <input
                 type="text"
@@ -233,13 +277,103 @@ export function PostEditorModal({
           </div>
 
           <label className="field-block">
-            <span className="field-label">Post Content</span>
+            <span className="field-label">
+              Post Content (Links pasted here become clickable automatically)
+            </span>
             <AutoResizeTextarea
-              placeholder="Write full post content..."
+              placeholder="Write full post content or paste links (https://...)..."
               value={content}
               onChange={(e) => setContent(e.target.value)}
             />
           </label>
+
+          {/* Detected Links & Embed Options */}
+          <div className="embed-options-panel">
+            <div className="label-row">
+              <span className="field-label title-with-icon">
+                <Code2 size={14} /> Embed Links Option
+              </span>
+              <span className="drawer-sub">
+                Choose which links embed inline on the post page
+              </span>
+            </div>
+
+            {detectedLinks.length > 0 && (
+              <div className="detected-links-list">
+                {detectedLinks.map((url) => {
+                  const isEmbedded = embedUrls.includes(url);
+                  const info = toEmbedInfo(url);
+                  return (
+                    <div key={url} className="detected-link-row">
+                      <div className="detected-link-meta">
+                        <Link2 size={13} className="accent-icon" />
+                        <span className="detected-link-url" title={url}>
+                          {url}
+                        </span>
+                        <span className="meta-pill">{info.label}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className={`btn-xs ${
+                          isEmbedded ? 'btn-primary' : 'btn-secondary'
+                        }`}
+                        onClick={() => toggleEmbedUrl(url)}
+                      >
+                        <Code2 size={12} />
+                        {isEmbedded ? 'Embedded' : 'Embed'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="inline-add-row">
+              <input
+                type="url"
+                className="field-input"
+                placeholder="Or paste a link to embed (YouTube, Drive, or webpage URL)..."
+                value={customEmbedInput}
+                onChange={(e) => setCustomEmbedInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddCustomEmbed();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={handleAddCustomEmbed}
+              >
+                <Plus size={14} /> Embed
+              </button>
+            </div>
+
+            {extraManualEmbeds.length > 0 && (
+              <div className="detected-links-list">
+                {extraManualEmbeds.map((url) => (
+                  <div key={url} className="detected-link-row">
+                    <div className="detected-link-meta">
+                      <Code2 size={13} className="accent-icon" />
+                      <span className="detected-link-url" title={url}>
+                        {url}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn--danger"
+                      title="Remove embed"
+                      onClick={() => toggleEmbedUrl(url)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           <div className="modal-actions">
             <button type="button" className="btn-secondary" onClick={onClose}>

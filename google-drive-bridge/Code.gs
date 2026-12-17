@@ -191,6 +191,16 @@ function savePostAsGoogleDoc(payload) {
   const contentPara = body.appendParagraph(safeStr(post.content));
   contentPara.setLineSpacing(1.4);
 
+  const embeds = Array.isArray(post.embedUrls) ? post.embedUrls : [];
+  if (embeds.length > 0) {
+    body.appendParagraph('');
+    const embHead = body.appendParagraph('Embedded Links');
+    embHead.setHeading(DocumentApp.ParagraphHeading.HEADING3);
+    embeds.forEach((u) => {
+      body.appendListItem(safeStr(u));
+    });
+  }
+
   doc.saveAndClose();
   return { ok: true, docId: doc.getId() };
 }

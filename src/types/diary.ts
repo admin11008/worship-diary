@@ -43,6 +43,7 @@ export interface WorshipPost {
   title: string;
   content: string;
   imageUrl: string;
+  embedUrls?: string[];
   date: string; // YYYY-MM-DD
   time: string; // HH:mm
   visible: boolean;
