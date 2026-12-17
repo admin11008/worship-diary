@@ -18,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { AuthLandingPage } from './components/AuthLandingPage';
 import { AuthModal } from './components/AuthModal';
 import { AutoResizeTextarea } from './components/AutoResizeTextarea';
 import { EntriesDrawer } from './components/EntriesDrawer';
@@ -62,6 +63,10 @@ type AppTab = 'home' | 'diary' | 'users' | 'settings';
 export function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('diary');
   const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(() => !auth);
+  const [isShareLinkView, setIsShareLinkView] = useState<boolean>(() =>
+    Boolean(new URLSearchParams(window.location.search).get('share'))
+  );
   const [, setProfileTick] = useState(0);
 
   const [entries, setEntries] = useState<WorshipDiaryEntry[]>(() => loadEntries());
@@ -103,7 +108,10 @@ export function App() {
 
     void fetchSharedLink(shareId)
       .then((record) => {
-        if (!record) return;
+        if (!record) {
+          setIsShareLinkView(false);
+          return;
+        }
         setForm(record.entry);
         setIsEditing(false);
         setHasUnsavedChanges(false);
@@ -112,13 +120,16 @@ export function App() {
         );
         setActiveTab('diary');
       })
-      .catch(() => undefined);
+      .catch(() => {
+        setIsShareLinkView(false);
+      });
   }, []);
 
   useEffect(() => {
     if (!auth) return;
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
+      setAuthReady(true);
       if (!firebaseUser) {
         setSharedEntries([]);
         return;
@@ -334,6 +345,48 @@ export function App() {
   };
 
   const resolvedTab: AppTab = activeTab === 'users' && !isAdmin ? 'diary' : activeTab;
+
+  if (isFirebaseConfigured && !authReady && !isShareLinkView) {
+    return (
+      <div className="auth-landing-shell">
+        <div className="auth-loading-card">
+          <img
+            src="/icon-192.png"
+            alt="Worship"
+            className="install-app-icon"
+            width={56}
+            height={56}
+          />
+          <p className="auth-loading-text">Loading Worship...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (isFirebaseConfigured && authReady && !user && !isShareLinkView) {
+    return (
+      <>
+        <AuthLandingPage
+          isInstalled={pwa.isInstalled}
+          onTriggerInstall={() => void pwa.triggerInstall()}
+          onSuccess={showToast}
+        />
+        {toast && (
+          <div className="toast-banner no-print" role="status">
+            <Check size={15} /> {toast}
+          </div>
+        )}
+        <InstallAppModal
+          open={pwa.popupOpen}
+          isInstalled={pwa.isInstalled}
+          isIos={pwa.isIos}
+          canNativeInstall={pwa.canNativeInstall}
+          onInstall={pwa.triggerInstall}
+          onClose={pwa.dismissPopup}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="app-shell">

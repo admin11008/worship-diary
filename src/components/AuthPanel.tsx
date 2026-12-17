@@ -30,6 +30,12 @@ export function AuthPanel({ onSuccess }: AuthPanelProps) {
     );
   }
 
+  const switchMode = (next: 'signin' | 'signup' | 'reset') => {
+    setMode(next);
+    setError(null);
+    setInfo(null);
+  };
+
   const handleGoogle = async () => {
     setError(null);
     setInfo(null);
@@ -69,6 +75,30 @@ export function AuthPanel({ onSuccess }: AuthPanelProps) {
 
   return (
     <div className="auth-panel">
+      {/* Visible Login / Sign Up Switcher */}
+      {mode !== 'reset' && (
+        <div className="auth-mode-tabs" role="tablist" aria-label="Authentication mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'signin'}
+            className={`auth-mode-tab ${mode === 'signin' ? 'auth-mode-tab--active' : ''}`}
+            onClick={() => switchMode('signin')}
+          >
+            <LogIn size={15} /> Login
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'signup'}
+            className={`auth-mode-tab ${mode === 'signup' ? 'auth-mode-tab--active' : ''}`}
+            onClick={() => switchMode('signup')}
+          >
+            <UserPlus size={15} /> Sign Up
+          </button>
+        </div>
+      )}
+
       <button
         type="button"
         className="btn-google"
@@ -148,7 +178,7 @@ export function AuthPanel({ onSuccess }: AuthPanelProps) {
         <button type="submit" className="btn-primary" disabled={busy}>
           {mode === 'signin' && (
             <>
-              <LogIn size={16} /> {busy ? 'Signing in...' : 'Sign In'}
+              <LogIn size={16} /> {busy ? 'Signing in...' : 'Login'}
             </>
           )}
           {mode === 'signup' && (
@@ -170,22 +200,14 @@ export function AuthPanel({ onSuccess }: AuthPanelProps) {
             <button
               type="button"
               className="btn-link-sm"
-              onClick={() => {
-                setMode('signup');
-                setError(null);
-                setInfo(null);
-              }}
+              onClick={() => switchMode('signup')}
             >
               Create new account
             </button>
             <button
               type="button"
               className="btn-link-sm"
-              onClick={() => {
-                setMode('reset');
-                setError(null);
-                setInfo(null);
-              }}
+              onClick={() => switchMode('reset')}
             >
               Forgot password?
             </button>
@@ -194,13 +216,9 @@ export function AuthPanel({ onSuccess }: AuthPanelProps) {
           <button
             type="button"
             className="btn-link-sm"
-            onClick={() => {
-              setMode('signin');
-              setError(null);
-              setInfo(null);
-            }}
+            onClick={() => switchMode('signin')}
           >
-            Back to Sign In
+            Back to Login
           </button>
         )}
       </div>
