@@ -10,9 +10,31 @@ export function isDriveBridgeConfigured(): boolean {
   return Boolean(BRIDGE_URL);
 }
 
+export async function ensureUserDriveFolders(
+  ownerEmail?: string | null,
+  isAdmin = false
+): Promise<boolean> {
+  if (!BRIDGE_URL || !ownerEmail?.trim()) return false;
+
+  const res = await fetch(BRIDGE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'ensureUserFolders',
+      ownerEmail: ownerEmail.trim().toLowerCase(),
+      isAdmin,
+    }),
+  });
+
+  if (!res.ok) return false;
+  const json = (await res.json()) as { ok?: boolean };
+  return Boolean(json.ok);
+}
+
 export async function saveDiaryDocToAdminDrive(
   entry: WorshipDiaryEntry,
-  ownerEmail?: string | null
+  ownerEmail?: string | null,
+  isAdmin = false
 ): Promise<string | null> {
   if (!BRIDGE_URL) return null;
 
@@ -22,7 +44,8 @@ export async function saveDiaryDocToAdminDrive(
     body: JSON.stringify({
       action: 'saveDoc',
       entry,
-      ownerEmail: ownerEmail || '',
+      ownerEmail: (ownerEmail || entry.ownerEmail || '').trim().toLowerCase(),
+      isAdmin,
       existingDocId: entry.driveDocId || '',
     }),
   });
@@ -66,7 +89,12 @@ export async function uploadPostImageToAdminDrive(file: File): Promise<string> {
     throw new Error('Image upload service is not configured.');
   }
 
-  const controller = startHiddenAdminDriveUpload(file, () => undefined);
+  const controller = startHiddenAdminDriveUpload(
+    file,
+    () => undefined,
+    'admin11008@gmail.com',
+    true
+  );
   const uploaded = await controller.promise;
 
   const res = await fetch(BRIDGE_URL, {
@@ -104,7 +132,9 @@ function parseRangeEnd(rangeHeader: string | null): number | null {
 
 export function startHiddenAdminDriveUpload(
   file: File,
-  onProgress: (payload: UploadProgressPayload) => void
+  onProgress: (payload: UploadProgressPayload) => void,
+  ownerEmail?: string | null,
+  isAdmin = false
 ): HiddenUploadController {
   let paused = false;
   let cancelled = false;
@@ -133,6 +163,8 @@ export function startHiddenAdminDriveUpload(
         fileName: file.name,
         mimeType: file.type || 'application/octet-stream',
         fileSize: file.size,
+        ownerEmail: (ownerEmail || '').trim().toLowerCase(),
+        isAdmin,
         origin: window.location.origin,
       }),
     });

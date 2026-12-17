@@ -29,6 +29,8 @@ import { FilePreviewModal } from './FilePreviewModal';
 interface SermonAudioUploaderProps {
   files: DriveUploadedFile[];
   disabled: boolean;
+  ownerEmail?: string | null;
+  isAdmin?: boolean;
   onFileUploaded: (file: DriveUploadedFile) => void;
   onRemoveFile: (fileId: string) => void;
 }
@@ -61,6 +63,8 @@ function getFileIcon(mimeType: string, fileName: string) {
 export function SermonAudioUploader({
   files,
   disabled,
+  ownerEmail,
+  isAdmin = false,
   onFileUploaded,
   onRemoveFile,
 }: SermonAudioUploaderProps) {
@@ -195,14 +199,19 @@ export function SermonAudioUploader({
     }
 
     try {
-      const controller = startHiddenAdminDriveUpload(file, (payload) => {
-        updateTask(tempId, {
-          bytesUploaded: payload.bytesUploaded,
-          progress: payload.progress,
-          speedBps: payload.speedBps,
-          status: payload.status,
-        });
-      });
+      const controller = startHiddenAdminDriveUpload(
+        file,
+        (payload) => {
+          updateTask(tempId, {
+            bytesUploaded: payload.bytesUploaded,
+            progress: payload.progress,
+            speedBps: payload.speedBps,
+            status: payload.status,
+          });
+        },
+        ownerEmail,
+        isAdmin
+      );
 
       controllersRef.current[tempId] = controller;
       const uploadedFile = await controller.promise;

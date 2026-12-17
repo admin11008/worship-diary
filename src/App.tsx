@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   BookOpen,
@@ -36,6 +36,7 @@ import { SharedEntriesDrawer } from './components/SharedEntriesDrawer';
 import { UsersAdminPage } from './components/UsersAdminPage';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import {
+  ensureUserDriveFolders,
   saveDiaryDocToAdminDrive,
   savePostDocToAdminDrive,
   trashAdminDriveDoc,
@@ -51,6 +52,7 @@ import {
   isArchivedEntryExpired,
   isEntryOlderThan7Days,
   isFirebaseConfigured,
+  isUserBlocked,
   logoutUser,
   restoreDiaryEntryInCloud,
   saveDiaryEntryToCloud,
@@ -144,6 +146,7 @@ export function App() {
 
   const pwa = usePwaInstall();
   const isAdmin = isAdminUser(user);
+  const ensuredDriveEmailRef = useRef<string | null>(null);
 
   useEffect(() => {
     saveEntries(entries);
@@ -189,11 +192,11 @@ export function App() {
       });
       setAuthReady(true);
       if (!firebaseUser) {
+        ensuredDriveEmailRef.current = null;
         setSharedEntries([]);
         setPosts([]);
         return;
       }
-      void upsertUserProfile(firebaseUser).catch(() => undefined);
     });
     return unsub;
   }, [isShareLinkView]);
@@ -205,9 +208,34 @@ export function App() {
     }, 3000);
   }, []);
 
-  // Real-time live subscriptions (no manual refresh needed)
+  // Real-time live subscriptions (no manual refresh needed) + automatic per-user Drive folders
   useEffect(() => {
     if (!user) return;
+    let active = true;
+    const userIsAdmin = isAdminUser(user);
+    const normalizedEmail = (user.email || '').trim().toLowerCase();
+
+    void (async () => {
+      if (!userIsAdmin) {
+        const blocked = await isUserBlocked(user.uid).catch(() => false);
+        if (!active) return;
+        if (blocked) {
+          void logoutUser();
+          showToast('Your account access was removed by the administrator.');
+          return;
+        }
+      }
+
+      void upsertUserProfile(user).catch(() => undefined);
+
+      if (normalizedEmail && ensuredDriveEmailRef.current !== normalizedEmail) {
+        ensuredDriveEmailRef.current = normalizedEmail;
+        void ensureUserDriveFolders(normalizedEmail, userIsAdmin).catch(
+          () => undefined
+        );
+      }
+    })();
+
     const unsubEntries = subscribeUserDiaryEntries(user.uid, (cloudEntries) => {
       setEntries((localEntries) => {
         if (cloudEntries.length === 0 && localEntries.length === 0) return [];
@@ -239,6 +267,7 @@ export function App() {
       : () => undefined;
 
     return () => {
+      active = false;
       unsubEntries();
       unsubShared();
       unsubPosts();
@@ -346,8 +375,12 @@ export function App() {
       ).catch(() => undefined);
     }
 
-    // Silently sync formatted Google Doc (0.3" margins) to admin Drive Worship Diary/Docs
-    void saveDiaryDocToAdminDrive(recordToSave, user?.email)
+    // Silently sync formatted Google Doc (0.3" margins, Print PDF layout) to Worship Diary/<email>/
+    void saveDiaryDocToAdminDrive(
+      recordToSave,
+      recordToSave.ownerEmail || user?.email,
+      isAdmin
+    )
       .then((docId) => {
         if (!docId || docId === recordToSave.driveDocId) return;
         const withDocId = { ...recordToSave, driveDocId: docId };
@@ -1191,6 +1224,8 @@ export function App() {
                   <SermonAudioUploader
                     files={form.sermonFiles}
                     disabled={!isEditing}
+                    ownerEmail={user?.email || form.ownerEmail}
+                    isAdmin={isAdmin}
                     onFileUploaded={(uploaded) => {
                       setForm((prev) => ({
                         ...prev,

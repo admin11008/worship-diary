@@ -6,16 +6,44 @@
  *
  * Folders managed inside admin11008@gmail.com Google Drive:
  *   Worship Diary/
- *     ├── Docs/     (formatted Worship Diary Google Docs with 0.3" margins/borders)
- *     ├── Uploads/  (unlimited-size Sermon Audio & media uploads via resumable session)
- *     └── Postes/   (one Google Doc per Home Post)
+ *     ├── <admin11008@gmail.com>/
+ *     │     ├── <Entry Google Docs matching Print PDF layout>
+ *     │     ├── Uploads/   (Admin uploads & post images)
+ *     │     └── Posts/     (One Google Doc per Home Post)
+ *     └── <user@gmail.com>/
+ *           ├── <User Entry Google Docs matching Print PDF layout>
+ *           └── Uploads/   (User Sermon Audio & file uploads)
  */
 
 const ROOT_FOLDER_NAME = 'Worship Diary';
-const DOCS_FOLDER_NAME = 'Docs';
+const ADMIN_EMAIL = 'admin11008@gmail.com';
 const UPLOADS_FOLDER_NAME = 'Uploads';
-const POSTES_FOLDER_NAME = 'Postes';
+const POSTS_FOLDER_NAME = 'Posts';
 const MARGIN_03_IN_PT = 21.6; // 0.3 inches * 72 pt/inch
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+function safeStr(val) {
+  return val == null ? '' : String(val).trim();
+}
+
+function normalizeEmail(email) {
+  const cleaned = safeStr(email).toLowerCase();
+  return cleaned || ADMIN_EMAIL;
+}
 
 function getOrCreateSubfolder(parent, name) {
   const iter = parent.getFoldersByName(name);
@@ -25,15 +53,40 @@ function getOrCreateSubfolder(parent, name) {
   return parent.createFolder(name);
 }
 
-function getTargetFolders() {
+function getUserTargetFolders(ownerEmail) {
   const rootIter = DriveApp.getFoldersByName(ROOT_FOLDER_NAME);
   const rootFolder = rootIter.hasNext()
     ? rootIter.next()
     : DriveApp.createFolder(ROOT_FOLDER_NAME);
-  const docsFolder = getOrCreateSubfolder(rootFolder, DOCS_FOLDER_NAME);
-  const uploadsFolder = getOrCreateSubfolder(rootFolder, UPLOADS_FOLDER_NAME);
-  const postesFolder = getOrCreateSubfolder(rootFolder, POSTES_FOLDER_NAME);
-  return { rootFolder, docsFolder, uploadsFolder, postesFolder };
+
+  const cleanEmail = normalizeEmail(ownerEmail);
+  const userIsAdmin = cleanEmail === ADMIN_EMAIL;
+  const userFolder = getOrCreateSubfolder(rootFolder, cleanEmail);
+  const uploadsFolder = getOrCreateSubfolder(userFolder, UPLOADS_FOLDER_NAME);
+  const postsFolder = userIsAdmin
+    ? getOrCreateSubfolder(userFolder, POSTS_FOLDER_NAME)
+    : null;
+
+  return {
+    rootFolder,
+    userFolder,
+    uploadsFolder,
+    postsFolder,
+    ownerEmail: cleanEmail,
+    isAdmin: userIsAdmin,
+  };
+}
+
+function ensureFileInFolder(fileId, targetFolder) {
+  const file = DriveApp.getFileById(fileId);
+  const targetId = targetFolder.getId();
+  const parents = file.getParents();
+  while (parents.hasNext()) {
+    if (parents.next().getId() === targetId) {
+      return;
+    }
+  }
+  file.moveTo(targetFolder);
 }
 
 function jsonResponse(payload) {
@@ -42,17 +95,93 @@ function jsonResponse(payload) {
   );
 }
 
-function safeStr(val) {
-  return val == null ? '' : String(val).trim();
+function formatReadableDateStr(isoDate) {
+  const raw = safeStr(isoDate);
+  if (!raw) return 'No Date';
+  const parts = raw.split('-');
+  if (parts.length !== 3) return raw;
+  const y = Number(parts[0]);
+  const m = Number(parts[1]);
+  const d = Number(parts[2]);
+  if (!y || !m || !d || m < 1 || m > 12) return raw;
+  const dayStr = d < 10 ? '0' + d : String(d);
+  return dayStr + ' ' + MONTH_NAMES[m - 1] + ' ' + y;
+}
+
+function styleCompactParagraph(para, fontSize, color, bold, fontFamily) {
+  para.setSpacingBefore(0);
+  para.setSpacingAfter(1);
+  para.setLineSpacing(1.15);
+  const text = para.editAsText();
+  if (fontSize) text.setFontSize(fontSize);
+  if (color) text.setForegroundColor(color);
+  if (typeof bold === 'boolean') text.setBold(bold);
+  if (fontFamily) text.setFontFamily(fontFamily);
+  return para;
+}
+
+function populateLabeledCell(cell, label, value, options) {
+  const opts = options || {};
+  cell.setPaddingTop(3);
+  cell.setPaddingBottom(4);
+  cell.setPaddingLeft(6);
+  cell.setPaddingRight(6);
+  cell.setBackgroundColor('#ffffff');
+
+  const labelPara = cell.getChild(0).asParagraph();
+  labelPara.setText(label);
+  styleCompactParagraph(labelPara, 7.2, '#5d554b', true, 'Arial');
+
+  const rawText = value == null ? '' : String(value).replace(/\r\n/g, '\n');
+  const lines = rawText.trim() ? rawText.split('\n') : [' '];
+  lines.forEach((line, idx) => {
+    const valPara = cell.appendParagraph(line || ' ');
+    styleCompactParagraph(
+      valPara,
+      opts.fontSize || 9.2,
+      '#1f1b16',
+      Boolean(opts.boldValue),
+      opts.fontFamily || 'Arial'
+    );
+    if (opts.lineSpacing) {
+      valPara.setLineSpacing(opts.lineSpacing);
+    }
+    if (idx === lines.length - 1) {
+      valPara.setSpacingAfter(0);
+    }
+  });
+}
+
+function appendPrintRowTable(body, columns) {
+  const placeholders = [columns.map(() => '')];
+  const table = body.appendTable(placeholders);
+  table.setBorderColor('#cfc4b2');
+  table.setBorderWidth(0.5);
+
+  const row = table.getRow(0);
+  columns.forEach((col, idx) => {
+    populateLabeledCell(row.getCell(idx), col.label, col.value, col.options);
+  });
+
+  return table;
+}
+
+function appendTinyGap(body) {
+  const gap = body.appendParagraph('');
+  gap.setSpacingBefore(0);
+  gap.setSpacingAfter(2);
+  gap.setLineSpacing(1);
+  gap.editAsText().setFontSize(3);
 }
 
 function saveEntryAsGoogleDoc(payload) {
   const entry = payload.entry || {};
   const existingDocId = safeStr(payload.existingDocId);
-  const { docsFolder } = getTargetFolders();
+  const ownerEmail = safeStr(payload.ownerEmail) || safeStr(entry.ownerEmail);
+  const { userFolder } = getUserTargetFolders(ownerEmail, payload.isAdmin);
 
   const datePart = safeStr(entry.date) || 'Undated';
-  const classPart = safeStr(entry.classification) || 'Worship';
+  const classPart = safeStr(entry.classification) || 'Worship Service';
   const titlePart = safeStr(entry.sermonTitle) || safeStr(entry.writer) || 'Entry';
   const docTitle = `${datePart} - ${classPart} - ${titlePart}`.slice(0, 120);
 
@@ -61,6 +190,7 @@ function saveEntryAsGoogleDoc(payload) {
     try {
       doc = DocumentApp.openById(existingDocId);
       doc.setName(docTitle);
+      ensureFileInFolder(doc.getId(), userFolder);
     } catch (e) {
       doc = null;
     }
@@ -68,9 +198,7 @@ function saveEntryAsGoogleDoc(payload) {
 
   if (!doc) {
     doc = DocumentApp.create(docTitle);
-    const file = DriveApp.getFileById(doc.getId());
-    docsFolder.addFile(file);
-    DriveApp.getRootFolder().removeFile(file);
+    ensureFileInFolder(doc.getId(), userFolder);
   }
 
   const body = doc.getBody();
@@ -80,60 +208,141 @@ function saveEntryAsGoogleDoc(payload) {
   body.setMarginLeft(MARGIN_03_IN_PT);
   body.setMarginRight(MARGIN_03_IN_PT);
 
-  const heading = body.appendParagraph('WORSHIP DIARY');
-  heading.setHeading(DocumentApp.ParagraphHeading.HEADING1);
-  heading.setAlignment(DocumentApp.HorizontalAlignment.CENTER);
+  const readableDate = formatReadableDateStr(entry.date);
 
-  const sub = body.appendParagraph(
-    `${classPart}  |  ${datePart}${
-      payload.ownerEmail ? `  |  ${payload.ownerEmail}` : ''
-    }`
-  );
-  sub.setAlignment(DocumentApp.HorizontalAlignment.CENTER);
-  body.appendParagraph('');
+  // Header matching DiaryPrintSheet
+  const headerTable = body.appendTable([
+    ['WORSHIP DIARY', `${classPart}  •  ${readableDate}`],
+  ]);
+  headerTable.setBorderWidth(0);
+  const headerRow = headerTable.getRow(0);
 
-  const prepSongs = Array.isArray(entry.preparationSongs)
-    ? entry.preparationSongs.filter(Boolean).join(', ')
-    : '';
+  const leftCell = headerRow.getCell(0);
+  leftCell.setPaddingTop(0);
+  leftCell.setPaddingBottom(4);
+  leftCell.setPaddingLeft(0);
+  leftCell.setPaddingRight(4);
+  const leftPara = leftCell.getChild(0).asParagraph();
+  leftPara.setAlignment(DocumentApp.HorizontalAlignment.LEFT);
+  styleCompactParagraph(leftPara, 13, '#1f1b16', true, 'Georgia');
 
-  const rows = [
-    ['Writer', safeStr(entry.writer)],
-    ['Presider', safeStr(entry.presider)],
-    ['Overseer / Worship Leader', safeStr(entry.overseer)],
-    ['Worship Classification', classPart],
-    ['Date', datePart],
-    ['Preparation Songs', prepSongs],
-    ['Standing Song / Prayer', `${safeStr(entry.standingSong)}  |  ${safeStr(entry.standingPrayer)}`],
-    ['Thanks Song / Prayer', `${safeStr(entry.thanksSong)}  |  ${safeStr(entry.thanksPrayer)}`],
-    ['Choir Song / Manager', `${safeStr(entry.choirSong)}  |  ${safeStr(entry.manager)}`],
-    ['Members List', safeStr(entry.membersList)],
-    ['Sermon Title', safeStr(entry.sermonTitle)],
-    ['Sermon Content', safeStr(entry.sermonContent)],
-    ['Closing Song / Closing Prayer', `${safeStr(entry.closingSong)}  |  ${safeStr(entry.closingPrayer)}`],
-    ['Announcement', safeStr(entry.announcement)],
-  ];
+  const rightCell = headerRow.getCell(1);
+  rightCell.setPaddingTop(2);
+  rightCell.setPaddingBottom(4);
+  rightCell.setPaddingLeft(4);
+  rightCell.setPaddingRight(0);
+  const rightPara = rightCell.getChild(0).asParagraph();
+  rightPara.setAlignment(DocumentApp.HorizontalAlignment.RIGHT);
+  styleCompactParagraph(rightPara, 8.5, '#5d554b', true, 'Arial');
 
-  const table = body.appendTable(rows);
-  table.setBorderColor('#b5a998');
-  table.setBorderWidth(0.3);
+  appendTinyGap(body);
 
-  for (let i = 0; i < table.getNumRows(); i++) {
-    const row = table.getRow(i);
-    const labelCell = row.getCell(0);
-    labelCell.setWidth(170);
-    labelCell.setBackgroundColor('#faf6f0');
-    labelCell.getChild(0).asParagraph().editAsText().setBold(true);
+  // Row 1: Writer | Presider | Overseer / Worship Leader
+  appendPrintRowTable(body, [
+    { label: 'Writer', value: safeStr(entry.writer) },
+    { label: 'Presider', value: safeStr(entry.presider) },
+    { label: 'Overseer / Worship Leader', value: safeStr(entry.overseer) },
+  ]);
+  appendTinyGap(body);
+
+  // Row 2: Worship Classification | Date (Date Month Year)
+  appendPrintRowTable(body, [
+    { label: 'Worship Classification', value: classPart },
+    { label: 'Date (Date Month Year)', value: readableDate },
+  ]);
+  appendTinyGap(body);
+
+  // Row 3: Preparation Song (4 numbered boxes)
+  const prepLabel = body.appendParagraph('Preparation Song');
+  styleCompactParagraph(prepLabel, 7.2, '#5d554b', true, 'Arial');
+  const prepSongs = Array.isArray(entry.preparationSongs) ? entry.preparationSongs : [];
+  const prepTable = body.appendTable([
+    [0, 1, 2, 3].map((idx) => `${idx + 1}.  ${safeStr(prepSongs[idx])}`),
+  ]);
+  prepTable.setBorderColor('#cfc4b2');
+  prepTable.setBorderWidth(0.5);
+  const prepRow = prepTable.getRow(0);
+  for (let i = 0; i < 4; i++) {
+    const c = prepRow.getCell(i);
+    c.setPaddingTop(3);
+    c.setPaddingBottom(3);
+    c.setPaddingLeft(6);
+    c.setPaddingRight(6);
+    const p = c.getChild(0).asParagraph();
+    styleCompactParagraph(p, 9.2, '#1f1b16', true, 'Arial');
   }
+  appendTinyGap(body);
+
+  // Row 4: Standing Song | Prayer
+  appendPrintRowTable(body, [
+    { label: 'Standing Song', value: safeStr(entry.standingSong) },
+    { label: 'Prayer', value: safeStr(entry.standingPrayer) },
+  ]);
+  appendTinyGap(body);
+
+  // Row 5: Thanks Song | Prayer
+  appendPrintRowTable(body, [
+    { label: 'Thanks Song', value: safeStr(entry.thanksSong) },
+    { label: 'Prayer', value: safeStr(entry.thanksPrayer) },
+  ]);
+  appendTinyGap(body);
+
+  // Row 6: Choir Song | Manager + Members List
+  appendPrintRowTable(body, [
+    { label: 'Choir Song', value: safeStr(entry.choirSong) },
+    { label: 'Manager', value: safeStr(entry.manager) },
+  ]);
+  appendTinyGap(body);
+
+  appendPrintRowTable(body, [
+    { label: 'Members List', value: safeStr(entry.membersList) },
+  ]);
+  appendTinyGap(body);
+
+  // Row 7: Sermon Title + Flowing Sermon Content
+  appendPrintRowTable(body, [
+    {
+      label: 'Sermon Title',
+      value: safeStr(entry.sermonTitle),
+      options: { fontSize: 10.2, boldValue: true, fontFamily: 'Georgia' },
+    },
+  ]);
+  appendTinyGap(body);
+
+  appendPrintRowTable(body, [
+    {
+      label: 'Sermon Content',
+      value: entry.sermonContent || '',
+      options: { fontSize: 9.2, lineSpacing: 1.32 },
+    },
+  ]);
 
   const files = Array.isArray(entry.sermonFiles) ? entry.sermonFiles : [];
   if (files.length > 0) {
-    body.appendParagraph('');
-    const attachHead = body.appendParagraph('Attached Sermon Audio / Files');
-    attachHead.setHeading(DocumentApp.ParagraphHeading.HEADING3);
-    files.forEach((f) => {
-      body.appendListItem(`${safeStr(f.name)} (${Number(f.size || 0)} bytes)`);
-    });
+    const fileNames = files.map((f) => safeStr(f.name)).filter(Boolean).join(', ');
+    if (fileNames) {
+      const attPara = body.appendParagraph(`Sermon Audio / Files: ${fileNames}`);
+      styleCompactParagraph(attPara, 8, '#5d554b', false, 'Arial');
+      attPara.setSpacingBefore(3);
+    }
   }
+  appendTinyGap(body);
+
+  // Row 8: Closing Song | Closing Prayer
+  appendPrintRowTable(body, [
+    { label: 'Closing Song', value: safeStr(entry.closingSong) },
+    { label: 'Closing Prayer', value: safeStr(entry.closingPrayer) },
+  ]);
+  appendTinyGap(body);
+
+  // Row 9: Announcement
+  appendPrintRowTable(body, [
+    {
+      label: 'Announcement',
+      value: entry.announcement || '',
+      options: { fontSize: 9.2, lineSpacing: 1.25 },
+    },
+  ]);
 
   doc.saveAndClose();
   return { ok: true, docId: doc.getId() };
@@ -142,7 +351,7 @@ function saveEntryAsGoogleDoc(payload) {
 function savePostAsGoogleDoc(payload) {
   const post = payload.post || {};
   const existingDocId = safeStr(payload.existingDocId);
-  const { postesFolder } = getTargetFolders();
+  const { postsFolder } = getUserTargetFolders(ADMIN_EMAIL, true);
 
   const datePart = safeStr(post.date) || 'Undated';
   const timePart = safeStr(post.time) || '';
@@ -154,6 +363,7 @@ function savePostAsGoogleDoc(payload) {
     try {
       doc = DocumentApp.openById(existingDocId);
       doc.setName(docTitle);
+      ensureFileInFolder(doc.getId(), postsFolder);
     } catch (e) {
       doc = null;
     }
@@ -161,9 +371,7 @@ function savePostAsGoogleDoc(payload) {
 
   if (!doc) {
     doc = DocumentApp.create(docTitle);
-    const file = DriveApp.getFileById(doc.getId());
-    postesFolder.addFile(file);
-    DriveApp.getRootFolder().removeFile(file);
+    ensureFileInFolder(doc.getId(), postsFolder);
   }
 
   const body = doc.getBody();
@@ -206,7 +414,10 @@ function savePostAsGoogleDoc(payload) {
 }
 
 function initResumableUpload(payload) {
-  const { uploadsFolder } = getTargetFolders();
+  const { uploadsFolder } = getUserTargetFolders(
+    payload.ownerEmail,
+    payload.isAdmin
+  );
   const fileName = safeStr(payload.fileName) || `upload-${Date.now()}`;
   const mimeType = safeStr(payload.mimeType) || 'application/octet-stream';
   const fileSize = Number(payload.fileSize || 0);
@@ -285,7 +496,6 @@ function getFileMedia(payload) {
   const size = file.getSize();
   const mimeType = file.getMimeType() || 'application/octet-stream';
 
-  // Return inline base64 up to 24 MB so browser plays/opens via local blob URL without exposing Drive
   if (size <= 24 * 1024 * 1024) {
     const bytes = file.getBlob().getBytes();
     const base64 = Utilities.base64Encode(bytes);
@@ -298,7 +508,6 @@ function getFileMedia(payload) {
     };
   }
 
-  // Larger files use embedded player/preview inside app
   file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
   return {
     ok: true,
@@ -315,6 +524,14 @@ function doPost(e) {
     const raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     const data = JSON.parse(raw);
 
+    if (data.action === 'ensureUserFolders') {
+      const folders = getUserTargetFolders(data.ownerEmail, data.isAdmin);
+      return jsonResponse({
+        ok: true,
+        ownerEmail: folders.ownerEmail,
+        hasPostsFolder: Boolean(folders.postsFolder),
+      });
+    }
     if (data.action === 'saveDoc') {
       return jsonResponse(saveEntryAsGoogleDoc(data));
     }
@@ -334,7 +551,7 @@ function doPost(e) {
       return jsonResponse(trashDriveDoc(data));
     }
     if (data.action === 'ping') {
-      getTargetFolders();
+      getUserTargetFolders(data.ownerEmail, data.isAdmin);
       return jsonResponse({ ok: true });
     }
     return jsonResponse({ ok: false, error: 'Unknown action' });

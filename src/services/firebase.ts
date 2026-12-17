@@ -527,22 +527,19 @@ export function subscribeBlockedUsers(
   );
 }
 
+export async function isUserBlocked(uid: string): Promise<boolean> {
+  if (!db || !uid) return false;
+  const snap = await getDoc(doc(db, 'blockedUsers', uid));
+  return snap.exists();
+}
+
 export async function removeUserByAdmin(profile: UserProfile): Promise<void> {
   if (!db) throw new Error('Database not initialized.');
   if (profile.uid === ADMIN_UID || profile.email.toLowerCase() === ADMIN_EMAIL) {
     throw new Error('Admin account cannot be removed.');
   }
 
-  // Delete user's diary entries in Firestore
-  const entriesSnap = await getDocs(
-    collection(db, 'users', profile.uid, 'diaryEntries')
-  );
-  await Promise.all(entriesSnap.docs.map((d) => deleteDoc(d.ref)));
-
-  // Delete user profile
-  await deleteDoc(doc(db, 'userProfiles', profile.uid));
-
-  // Block user from re-accessing app
+  // Only remove app access in Settings; keep userProfiles, diaryEntries, and Drive folders intact
   const blocked: BlockedUserRecord = {
     uid: profile.uid,
     email: (profile.email || '').toLowerCase(),

@@ -29,22 +29,32 @@ export function AdminManageUsersCard({ onToast }: AdminManageUsersCardProps) {
     };
   }, []);
 
+  const blockedUidSet = useMemo(
+    () => new Set(blockedUsers.map((b) => b.uid)),
+    [blockedUsers]
+  );
+
+  const activeProfiles = useMemo(
+    () => profiles.filter((p) => !blockedUidSet.has(p.uid)),
+    [profiles, blockedUidSet]
+  );
+
   const filteredProfiles = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return profiles.filter((p) => {
+    return activeProfiles.filter((p) => {
       if (!q) return true;
       return (
         p.email.toLowerCase().includes(q) ||
         p.displayName.toLowerCase().includes(q)
       );
     });
-  }, [profiles, query]);
+  }, [activeProfiles, query]);
 
   const handleRemove = async (profile: UserProfile) => {
     const label = profile.email || profile.displayName || profile.uid;
     if (
       !window.confirm(
-        `Remove user "${label}"? This removes their profile, diary entries, and app access.`
+        `Remove "${label}" in Settings? Their app access will be blocked, while their diary entries, Users list record, and Drive folders will remain.`
       )
     ) {
       return;
@@ -80,7 +90,7 @@ export function AdminManageUsersCard({ onToast }: AdminManageUsersCardProps) {
           <div>
             <h3>Manage Users</h3>
             <p className="card-panel-sub">
-              {profiles.length} active {profiles.length === 1 ? 'user' : 'users'}
+              {activeProfiles.length} active {activeProfiles.length === 1 ? 'user' : 'users'}
               {blockedUsers.length > 0 ? ` • ${blockedUsers.length} removed` : ''}
             </p>
           </div>
