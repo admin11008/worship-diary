@@ -930,37 +930,163 @@
   }
 }
 
+/* Screen-hidden Print Sheet */
+.print-sheet {
+  display: none;
+}
+
 @media print {
   @page {
     size: A4;
     margin: 0.3in;
   }
 
-  .no-print {
+  .no-print,
+  .diary-sheet {
     display: none !important;
   }
 
+  html,
   body {
-    background: #ffffff;
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
   }
 
   .page-container {
-    margin: 0;
-    padding: 0;
-    max-width: 100%;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
   }
 
-  .diary-sheet {
+  .print-sheet {
+    display: block !important;
+    width: 100%;
     border: 1px solid #8a8073;
-    border-radius: 6px;
-    box-shadow: none;
-    padding: 0.3in;
+    border-radius: 4px;
+    padding: 10px 12px;
+    background: #ffffff;
+    color: #1f1b16;
+    font-size: 9.2pt;
+    line-height: 1.32;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
   }
 
-  .field-input,
-  .auto-textarea {
-    border-color: #c8bfb2;
-    background: #ffffff !important;
+  .print-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    border-bottom: 1px solid #b5a998;
+    padding-bottom: 4px;
+    margin-bottom: 7px;
+  }
+
+  .print-title {
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 13pt;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+
+  .print-subtitle {
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: #5d554b;
+  }
+
+  .print-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .print-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .print-grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .print-cell,
+  .print-block {
+    min-width: 0;
+  }
+
+  .print-cell--mt {
+    margin-top: 5px;
+  }
+
+  .print-cell--flow {
+    break-inside: auto;
+  }
+
+  .print-label {
+    font-size: 7.4pt;
+    font-weight: 700;
+    color: #5d554b;
+    margin-bottom: 2px;
+  }
+
+  .print-val {
+    border: 1px solid #cfc4b2;
+    border-radius: 4px;
+    padding: 4px 7px;
+    min-height: 22px;
+    font-size: 9.2pt;
+    color: #1f1b16;
+    background: #ffffff;
+  }
+
+  .print-val--title {
+    font-family: 'Fraunces', Georgia, serif;
+    font-weight: 600;
+    font-size: 10.2pt;
+  }
+
+  .print-val--flow {
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  .print-sermon-text {
+    line-height: 1.42;
+  }
+
+  .print-song-box {
+    border: 1px solid #cfc4b2;
+    border-radius: 4px;
+    padding: 3px 7px;
+    min-height: 22px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 600;
+  }
+
+  .print-song-idx {
+    font-size: 7.5pt;
+    color: #8a8073;
+  }
+
+  .print-attachments {
+    margin-top: 4px;
+    font-size: 8pt;
+    color: #5d554b;
+  }
+
+  .print-divider {
+    border: 0;
+    height: 1px;
+    background: #e2dad0;
+    margin: 6px 0;
   }
 }
 
@@ -2147,4 +2273,124 @@
   .post-full-body {
     padding: 18px 16px 24px;
   }
+}
+
+/* New Worship Posts Startup Popup */
+.new-posts-modal {
+  max-width: 500px;
+}
+
+.new-posts-heading-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.new-count-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: var(--accent);
+  color: #ffffff;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.new-posts-list {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.new-post-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.new-post-item:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.new-post-thumb {
+  width: 84px;
+  height: 52px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #ede6da;
+  flex-shrink: 0;
+}
+
+.new-post-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.new-post-thumb-fallback {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.new-post-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.new-post-title {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-post-datetime {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.74rem;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.new-post-datetime span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.new-post-snippet {
+  margin-top: 3px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-post-arrow {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.new-posts-footer {
+  margin-top: 14px;
 }

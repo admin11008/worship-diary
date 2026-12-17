@@ -21,9 +21,11 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AuthLandingPage } from './components/AuthLandingPage';
 import { AuthModal } from './components/AuthModal';
 import { AutoResizeTextarea } from './components/AutoResizeTextarea';
+import { DiaryPrintSheet } from './components/DiaryPrintSheet';
 import { EntriesDrawer } from './components/EntriesDrawer';
 import { HomePage } from './components/HomePage';
 import { InstallAppModal } from './components/InstallAppModal';
+import { NewPostsPopupModal } from './components/NewPostsPopupModal';
 import { PostEditorModal } from './components/PostEditorModal';
 import { PrayerHandsIcon } from './components/PrayerHandsIcon';
 import { SermonAudioUploader } from './components/SermonAudioUploader';
@@ -69,6 +71,17 @@ import './App.css';
 
 type AppTab = 'home' | 'diary' | 'users' | 'settings';
 
+const SEEN_POSTS_KEY = 'worship_seen_posts_v1';
+
+function loadSeenPosts(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(SEEN_POSTS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
 export function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [user, setUser] = useState<User | null>(null);
@@ -80,6 +93,9 @@ export function App() {
 
   const [entries, setEntries] = useState<WorshipDiaryEntry[]>(() => loadEntries());
   const [posts, setPosts] = useState<WorshipPost[]>([]);
+  const [seenPostsMap, setSeenPostsMap] = useState<Record<string, string>>(() =>
+    loadSeenPosts()
+  );
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
   const [postEditorOpen, setPostEditorOpen] = useState(false);
   const [editingPost, setEditingPost] = useState<WorshipPost | null>(null);
@@ -143,7 +159,12 @@ export function App() {
   useEffect(() => {
     if (!auth) return;
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
+      setUser((prevUser) => {
+        if (!prevUser && firebaseUser && !isShareLinkView) {
+          setActiveTab('home');
+        }
+        return firebaseUser;
+      });
       setAuthReady(true);
       if (!firebaseUser) {
         setSharedEntries([]);
@@ -153,7 +174,7 @@ export function App() {
       void upsertUserProfile(firebaseUser).catch(() => undefined);
     });
     return unsub;
-  }, []);
+  }, [isShareLinkView]);
 
   // Real-time live subscriptions (no manual refresh needed)
   useEffect(() => {
@@ -366,8 +387,43 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  const unseenNewPosts = useMemo(() => {
+    if (!user || isShareLinkView) return [];
+    const now = new Date();
+    const nowKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+      2,
+      '0'
+    )}-${String(now.getDate()).padStart(2, '0')}T${String(
+      now.getHours()
+    ).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    return posts
+      .filter(
+        (p) =>
+          p.visible && `${p.date || '0000-00-00'}T${p.time || '00:00'}` >= nowKey
+      )
+      .filter((p) => seenPostsMap[p.id] !== p.updatedAt)
+      .sort((a, b) =>
+        `${a.date || ''}T${a.time || ''}`.localeCompare(
+          `${b.date || ''}T${b.time || ''}`
+        )
+      );
+  }, [posts, seenPostsMap, user, isShareLinkView]);
+
+  const markPostsAsSeen = (items: WorshipPost[]) => {
+    if (items.length === 0) return;
+    setSeenPostsMap((prev) => {
+      const next = { ...prev };
+      for (const p of items) {
+        next[p.id] = p.updatedAt;
+      }
+      localStorage.setItem(SEEN_POSTS_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+
   const handleSavePost = async (post: WorshipPost) => {
     await savePostToCloud(post);
+    markPostsAsSeen([post]);
     showToast(editingPost ? 'Post updated' : 'Post published');
 
     void savePostDocToAdminDrive(post)
@@ -1071,6 +1127,7 @@ export function App() {
                 </label>
               </section>
             </form>
+            <DiaryPrintSheet entry={form} />
           </>
         )}
 
@@ -1202,8 +1259,19 @@ export function App() {
         onSuccess={showToast}
       />
 
+      <NewPostsPopupModal
+        open={unseenNewPosts.length > 0 && !postEditorOpen}
+        posts={unseenNewPosts}
+        onOpenPost={(postId) => {
+          markPostsAsSeen(unseenNewPosts);
+          setSelectedPostId(postId);
+          setActiveTab('home');
+        }}
+        onDismiss={() => markPostsAsSeen(unseenNewPosts)}
+      />
+
       <InstallAppModal
-        open={pwa.popupOpen}
+        open={pwa.popupOpen && unseenNewPosts.length === 0}
         isInstalled={pwa.isInstalled}
         isIos={pwa.isIos}
         canNativeInstall={pwa.canNativeInstall}
