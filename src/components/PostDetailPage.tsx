@@ -2,7 +2,6 @@ import {
   ArrowLeft,
   Calendar,
   Clock,
-  ExternalLink,
   Eye,
   EyeOff,
   Pencil,
@@ -112,17 +111,6 @@ export function PostDetailPage({
           <div className="post-embeds-section">
             {embeds.map((item) => (
               <div key={item.originalUrl} className="post-embed-card">
-                <div className="post-embed-head">
-                  <span className="post-embed-label">{item.label}</span>
-                  <a
-                    href={item.originalUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-link-sm"
-                  >
-                    Open Link <ExternalLink size={12} />
-                  </a>
-                </div>
                 <div className="post-embed-frame-wrap">
                   <iframe
                     src={item.embedUrl}

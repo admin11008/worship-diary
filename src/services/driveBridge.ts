@@ -326,3 +326,90 @@ export function startHiddenAdminDriveUpload(
     promise,
   };
 }
+
+export type ResolvedMedia =
+  | {
+      mode: 'blob';
+      objectUrl: string;
+      mimeType: string;
+      name: string;
+    }
+  | {
+      mode: 'embed';
+      previewUrl: string;
+      downloadUrl: string;
+      mimeType: string;
+      name: string;
+    };
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+export async function fetchHiddenFileMedia(
+  fileId: string,
+  fallbackName: string,
+  fallbackMime: string
+): Promise<ResolvedMedia> {
+  if (!BRIDGE_URL) {
+    throw new Error('File playback service is not configured.');
+  }
+  if (!fileId || fileId.startsWith('local-')) {
+    throw new Error('This file was attached offline and is not available to open.');
+  }
+
+  const res = await fetch(BRIDGE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'getFileMedia',
+      fileId,
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error('Could not load file.');
+  }
+
+  const json = (await res.json()) as {
+    ok?: boolean;
+    mode?: 'data' | 'embed';
+    mimeType?: string;
+    name?: string;
+    base64?: string;
+    previewUrl?: string;
+    downloadUrl?: string;
+    error?: string;
+  };
+
+  if (!json.ok) {
+    throw new Error(json.error || 'Could not open this file.');
+  }
+
+  const mimeType = json.mimeType || fallbackMime || 'application/octet-stream';
+  const name = json.name || fallbackName;
+
+  if (json.mode === 'data' && json.base64) {
+    const blob = base64ToBlob(json.base64, mimeType);
+    const objectUrl = URL.createObjectURL(blob);
+    return { mode: 'blob', objectUrl, mimeType, name };
+  }
+
+  if (json.mode === 'embed' && json.previewUrl) {
+    return {
+      mode: 'embed',
+      previewUrl: json.previewUrl,
+      downloadUrl: json.downloadUrl || json.previewUrl,
+      mimeType,
+      name,
+    };
+  }
+
+  throw new Error('Unsupported file preview response.');
+}

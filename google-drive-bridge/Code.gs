@@ -277,6 +277,39 @@ function trashDriveDoc(payload) {
   return { ok: true };
 }
 
+function getFileMedia(payload) {
+  const fileId = safeStr(payload.fileId);
+  if (!fileId) return { ok: false, error: 'Missing fileId' };
+
+  const file = DriveApp.getFileById(fileId);
+  const size = file.getSize();
+  const mimeType = file.getMimeType() || 'application/octet-stream';
+
+  // Return inline base64 up to 24 MB so browser plays/opens via local blob URL without exposing Drive
+  if (size <= 24 * 1024 * 1024) {
+    const bytes = file.getBlob().getBytes();
+    const base64 = Utilities.base64Encode(bytes);
+    return {
+      ok: true,
+      mode: 'data',
+      mimeType: mimeType,
+      name: file.getName(),
+      base64: base64,
+    };
+  }
+
+  // Larger files use embedded player/preview inside app
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  return {
+    ok: true,
+    mode: 'embed',
+    mimeType: mimeType,
+    name: file.getName(),
+    previewUrl: `https://drive.google.com/file/d/${fileId}/preview`,
+    downloadUrl: `https://drive.google.com/uc?export=download&id=${fileId}`,
+  };
+}
+
 function doPost(e) {
   try {
     const raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
@@ -293,6 +326,9 @@ function doPost(e) {
     }
     if (data.action === 'makePublicImage') {
       return jsonResponse(makeFilePublicForDisplay(data));
+    }
+    if (data.action === 'getFileMedia') {
+      return jsonResponse(getFileMedia(data));
     }
     if (data.action === 'trashDoc') {
       return jsonResponse(trashDriveDoc(data));
