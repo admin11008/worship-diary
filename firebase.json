@@ -26,5 +26,19 @@
   },
   "firestore": {
     "rules": "firestore.rules"
+  },
+  "auth": {
+    "providers": {
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Worship",
+        "supportEmail": "admin11008@gmail.com",
+        "authorizedRedirectUris": [
+          "https://worship-a15b3.firebaseapp.com/__/auth/handler",
+          "https://worship.sni.org.in/__/auth/handler",
+          "http://localhost:5173"
+        ]
+      }
+    }
   }
 }
