@@ -9,7 +9,8 @@ import {
 } from 'lucide-react';
 import type { WorshipPost } from '../types/diary';
 import { formatReadableDate } from '../utils/format';
-import { splitTextWithLinks, toEmbedInfo } from '../utils/links';
+import { toEmbedInfo } from '../utils/links';
+import { htmlToPlainText, renderPostContentHtml } from '../utils/richText';
 
 interface PostDetailPageProps {
   post: WorshipPost;
@@ -28,7 +29,8 @@ export function PostDetailPage({
   onToggleVisible,
   onDelete,
 }: PostDetailPageProps) {
-  const segments = splitTextWithLinks(post.content || '');
+  const hasContent = htmlToPlainText(post.content || '').trim() !== '';
+  const rendered = renderPostContentHtml(post.content || '');
   const embeds = (post.embedUrls || []).map(toEmbedInfo);
 
   return (
@@ -87,25 +89,14 @@ export function PostDetailPage({
 
         <h2 className="post-full-title">{post.title}</h2>
 
-        <div className="post-full-content">
-          {segments.length === 0
-            ? 'No additional content.'
-            : segments.map((seg, idx) =>
-                seg.type === 'link' ? (
-                  <a
-                    key={idx}
-                    href={seg.value}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="post-content-link"
-                  >
-                    {seg.value}
-                  </a>
-                ) : (
-                  <span key={idx}>{seg.value}</span>
-                )
-              )}
-        </div>
+        {hasContent ? (
+          <div
+            className={`post-full-content${rendered.rich ? ' post-rich-content' : ''}`}
+            dangerouslySetInnerHTML={{ __html: rendered.html }}
+          />
+        ) : (
+          <div className="post-full-content">No additional content.</div>
+        )}
 
         {embeds.length > 0 && (
           <div className="post-embeds-section">

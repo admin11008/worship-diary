@@ -1,5 +1,6 @@
 import type { DriveUploadedFile, WorshipDiaryEntry, WorshipPost } from '../types/diary';
 import type { UploadProgressPayload } from './googleDrive';
+import { htmlToPlainText } from '../utils/richText';
 
 const BRIDGE_URL =
   (import.meta.env.VITE_DRIVE_BRIDGE_URL as string | undefined)?.trim() || '';
@@ -65,7 +66,7 @@ export async function savePostDocToAdminDrive(
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({
       action: 'savePostDoc',
-      post,
+      post: { ...post, content: htmlToPlainText(post.content || '') },
       existingDocId: post.driveDocId || '',
     }),
   });

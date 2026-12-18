@@ -12,8 +12,15 @@ import {
 } from 'lucide-react';
 import type { WorshipPost } from '../types/diary';
 import { uploadPostImageToAdminDrive } from '../services/driveBridge';
-import { extractUniqueUrls, toEmbedInfo } from '../utils/links';
-import { AutoResizeTextarea } from './AutoResizeTextarea';
+import { toEmbedInfo } from '../utils/links';
+import {
+  contentToEditorHtml,
+  extractContentUrls,
+  isRichContentEmpty,
+  isRichHtml,
+  sanitizeRichHtml,
+} from '../utils/richText';
+import { RichTextEditor } from './RichTextEditor';
 
 interface PostEditorModalProps {
   open: boolean;
@@ -60,6 +67,9 @@ export function PostEditorModal({
 
   const [title, setTitle] = useState(initialPost?.title || '');
   const [content, setContent] = useState(initialPost?.content || '');
+  const [initialEditorHtml] = useState(() =>
+    contentToEditorHtml(initialPost?.content || '')
+  );
   const [imageUrl, setImageUrl] = useState(initialPost?.imageUrl || '');
   const [embedUrls, setEmbedUrls] = useState<string[]>(
     initialPost?.embedUrls || []
@@ -73,7 +83,7 @@ export function PostEditorModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const detectedLinks = useMemo(() => extractUniqueUrls(content), [content]);
+  const detectedLinks = useMemo(() => extractContentUrls(content), [content]);
 
   if (!open) return null;
 
@@ -118,11 +128,22 @@ export function PostEditorModal({
     setError(null);
     setSaving(true);
     try {
+      const cleanedContent = isRichContentEmpty(content)
+        ? ''
+        : isRichHtml(content)
+        ? sanitizeRichHtml(content)
+        : content.trim();
+      if (cleanedContent.length > 95000) {
+        setError('Post content is too long. Please shorten it.');
+        setSaving(false);
+        return;
+      }
+
       const now = new Date().toISOString();
       const post: WorshipPost = {
         id: initialPost?.id || crypto.randomUUID(),
         title: title.trim(),
-        content: content.trim(),
+        content: cleanedContent,
         imageUrl: normalizeImageInput(imageUrl),
         embedUrls: embedUrls.filter((u) => /^https?:\/\//i.test(u)).slice(0, 10),
         date,
@@ -276,16 +297,16 @@ export function PostEditorModal({
             </div>
           </div>
 
-          <label className="field-block">
+          <div className="field-block">
             <span className="field-label">
-              Post Content (Links pasted here become clickable automatically)
+              Post Content (Select text to format • Links become clickable automatically)
             </span>
-            <AutoResizeTextarea
+            <RichTextEditor
+              initialHtml={initialEditorHtml}
               placeholder="Write full post content or paste links (https://...)..."
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
+              onChange={setContent}
             />
-          </label>
+          </div>
 
           {/* Detected Links & Embed Options */}
           <div className="embed-options-panel">

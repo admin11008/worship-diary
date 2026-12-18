@@ -1,6 +1,7 @@
 import { ArrowRight, Bell, Calendar, Clock, X } from 'lucide-react';
 import type { WorshipPost } from '../types/diary';
 import { formatReadableDate } from '../utils/format';
+import { htmlToPlainText } from '../utils/richText';
 import { PrayerHandsIcon } from './PrayerHandsIcon';
 
 interface NewPostsPopupModalProps {
@@ -80,7 +81,9 @@ export function NewPostsPopupModal({
                   )}
                 </div>
                 {post.content && (
-                  <div className="new-post-snippet">{post.content}</div>
+                  <div className="new-post-snippet">
+                    {htmlToPlainText(post.content)}
+                  </div>
                 )}
               </div>
 
