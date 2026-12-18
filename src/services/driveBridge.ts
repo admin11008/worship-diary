@@ -445,3 +445,80 @@ export async function fetchHiddenFileMedia(
 
   throw new Error('Unsupported file preview response.');
 }
+
+export interface LinkPreviewData {
+  url: string;
+  title: string;
+  description: string;
+  image: string;
+  siteName: string;
+  icon: string;
+}
+
+const LINK_PREVIEW_STORAGE_PREFIX = 'worship_link_preview_v1:';
+const LINK_PREVIEW_TTL_MS = 24 * 60 * 60 * 1000;
+const linkPreviewMemoryCache = new Map<string, LinkPreviewData>();
+
+export function getCachedLinkPreview(url: string): LinkPreviewData | null {
+  const mem = linkPreviewMemoryCache.get(url);
+  if (mem) return mem;
+
+  try {
+    const raw = localStorage.getItem(LINK_PREVIEW_STORAGE_PREFIX + url);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { t?: number; d?: LinkPreviewData };
+    if (
+      typeof parsed?.t === 'number' &&
+      Date.now() - parsed.t < LINK_PREVIEW_TTL_MS &&
+      parsed.d
+    ) {
+      linkPreviewMemoryCache.set(url, parsed.d);
+      return parsed.d;
+    }
+    localStorage.removeItem(LINK_PREVIEW_STORAGE_PREFIX + url);
+  } catch {
+    // Ignore storage/parse errors
+  }
+  return null;
+}
+
+export async function fetchLinkPreview(
+  url: string
+): Promise<LinkPreviewData | null> {
+  const cached = getCachedLinkPreview(url);
+  if (cached) return cached;
+  if (!BRIDGE_URL) return null;
+
+  try {
+    const res = await fetch(BRIDGE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'linkPreview', url }),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as Partial<LinkPreviewData> & { ok?: boolean };
+    if (!json.ok) return null;
+
+    const preview: LinkPreviewData = {
+      url: json.url || url,
+      title: json.title || '',
+      description: json.description || '',
+      image: json.image || '',
+      siteName: json.siteName || '',
+      icon: json.icon || '',
+    };
+
+    linkPreviewMemoryCache.set(url, preview);
+    try {
+      localStorage.setItem(
+        LINK_PREVIEW_STORAGE_PREFIX + url,
+        JSON.stringify({ t: Date.now(), d: preview })
+      );
+    } catch {
+      // Ignore quota errors
+    }
+    return preview;
+  } catch {
+    return null;
+  }
+}

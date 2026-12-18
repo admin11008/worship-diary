@@ -10,6 +10,7 @@ import {
 import type { WorshipPost } from '../types/diary';
 import { formatReadableDate } from '../utils/format';
 import { splitTextWithLinks, toEmbedInfo } from '../utils/links';
+import { LinkPreviewCard } from './LinkPreviewCard';
 
 interface PostDetailPageProps {
   post: WorshipPost;
@@ -109,20 +110,24 @@ export function PostDetailPage({
 
         {embeds.length > 0 && (
           <div className="post-embeds-section">
-            {embeds.map((item) => (
-              <div key={item.originalUrl} className="post-embed-card">
-                <div className="post-embed-frame-wrap">
-                  <iframe
-                    src={item.embedUrl}
-                    title={item.label}
-                    loading="lazy"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                    allowFullScreen
-                    sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
-                  />
+            {embeds.map((item) =>
+              item.kind === 'web' ? (
+                <LinkPreviewCard key={item.originalUrl} url={item.originalUrl} />
+              ) : (
+                <div key={item.originalUrl} className="post-embed-card">
+                  <div className="post-embed-frame-wrap">
+                    <iframe
+                      src={item.embedUrl}
+                      title={item.label}
+                      loading="lazy"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      allowFullScreen
+                      sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+                    />
+                  </div>
                 </div>
-              </div>
-            ))}
+              )
+            )}
           </div>
         )}
       </div>

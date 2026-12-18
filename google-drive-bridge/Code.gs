@@ -519,6 +519,153 @@ function getFileMedia(payload) {
   };
 }
 
+function decodeHtmlEntities(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, function (_, dec) {
+      return String.fromCharCode(Number(dec));
+    })
+    .trim();
+}
+
+function metaContent(html, keys) {
+  for (let i = 0; i < keys.length; i++) {
+    const escaped = keys[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const r1 = new RegExp(
+      `<meta[^>]+(?:property|name)=["']${escaped}["'][^>]*content=["']([^"']*)["']`,
+      'i'
+    );
+    const m1 = r1.exec(html);
+    if (m1 && m1[1]) return decodeHtmlEntities(m1[1]);
+
+    const r2 = new RegExp(
+      `<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${escaped}["']`,
+      'i'
+    );
+    const m2 = r2.exec(html);
+    if (m2 && m2[1]) return decodeHtmlEntities(m2[1]);
+  }
+  return '';
+}
+
+function resolveRelativeUrl(rawUrl, origin) {
+  const clean = safeStr(rawUrl);
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (clean.indexOf('//') === 0) return 'https:' + clean;
+  if (!origin) return clean;
+  if (clean.charAt(0) === '/') return origin + clean;
+  return origin + '/' + clean;
+}
+
+function md5Hex(input) {
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, input);
+  let hex = '';
+  for (let i = 0; i < digest.length; i++) {
+    const b = (digest[i] + 256) % 256;
+    const h = b.toString(16);
+    hex += h.length === 1 ? '0' + h : h;
+  }
+  return hex;
+}
+
+function getLinkPreview(payload) {
+  const url = safeStr(payload.url);
+  if (!/^https?:\/\//i.test(url)) {
+    return { ok: false };
+  }
+
+  const cache = CacheService.getScriptCache();
+  const cacheKey = 'lp_' + md5Hex(url);
+  try {
+    const cached = cache.get(cacheKey);
+    if (cached) {
+      return JSON.parse(cached);
+    }
+  } catch (e) {
+    // Ignore cache parse error
+  }
+
+  let html = '';
+  try {
+    const res = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true,
+      followRedirects: true,
+      validateHttpsCertificates: false,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (compatible; WorshipLinkPreview/1.0; +https://worship.sni.org.in)',
+        'Accept-Language': 'en',
+      },
+    });
+    html = (res.getContentText() || '').slice(0, 400000);
+  } catch (e) {
+    return { ok: false };
+  }
+
+  const originMatch = /^(https?:\/\/[^/]+)/i.exec(url);
+  const origin = originMatch ? originMatch[1] : '';
+
+  let title = metaContent(html, ['og:title', 'twitter:title']);
+  if (!title) {
+    const titleMatch = /<title[^>]*>([^<]*)<\/title>/i.exec(html);
+    if (titleMatch && titleMatch[1]) {
+      title = decodeHtmlEntities(titleMatch[1]);
+    }
+  }
+
+  const description = metaContent(html, [
+    'og:description',
+    'twitter:description',
+    'description',
+  ]);
+  const rawImage = metaContent(html, [
+    'og:image',
+    'og:image:url',
+    'twitter:image',
+    'twitter:image:src',
+  ]);
+  const siteName = metaContent(html, ['og:site_name']);
+
+  let rawIcon = '';
+  const iconMatch1 = /<link[^>]+rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["']/i.exec(
+    html
+  );
+  if (iconMatch1 && iconMatch1[1]) {
+    rawIcon = decodeHtmlEntities(iconMatch1[1]);
+  } else {
+    const iconMatch2 = /<link[^>]+href=["']([^"']+)["'][^>]*rel=["'][^"']*icon[^"']*["']/i.exec(
+      html
+    );
+    if (iconMatch2 && iconMatch2[1]) {
+      rawIcon = decodeHtmlEntities(iconMatch2[1]);
+    }
+  }
+
+  const result = {
+    ok: true,
+    url: url.slice(0, 2048),
+    title: title.slice(0, 300),
+    description: description.slice(0, 500),
+    image: resolveRelativeUrl(rawImage, origin).slice(0, 2048),
+    siteName: siteName.slice(0, 300),
+    icon: resolveRelativeUrl(rawIcon, origin).slice(0, 2048),
+  };
+
+  try {
+    cache.put(cacheKey, JSON.stringify(result), 21600);
+  } catch (e) {
+    // Ignore cache size/put errors
+  }
+
+  return result;
+}
+
 function doPost(e) {
   try {
     const raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
@@ -549,6 +696,9 @@ function doPost(e) {
     }
     if (data.action === 'trashDoc') {
       return jsonResponse(trashDriveDoc(data));
+    }
+    if (data.action === 'linkPreview') {
+      return jsonResponse(getLinkPreview(data));
     }
     if (data.action === 'ping') {
       getUserTargetFolders(data.ownerEmail, data.isAdmin);
