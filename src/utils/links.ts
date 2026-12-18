@@ -126,6 +126,6 @@ export function toEmbedInfo(url: string): EmbedInfo {
     originalUrl: trimmed,
     embedUrl: trimmed,
     kind: 'web',
-    label: 'Website Preview',
+    label: 'Embedded Link',
   };
 }
