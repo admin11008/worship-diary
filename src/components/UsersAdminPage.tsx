@@ -1,35 +1,63 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
+  ArrowLeft,
   Calendar,
+  Check,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   FolderOpen,
+  Inbox,
   Paperclip,
+  Pencil,
+  Printer,
   RotateCcw,
+  Save,
   Search,
+  Share2,
   Trash2,
   User as UserIcon,
   Users,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { saveDiaryDocToAdminDrive } from '../services/driveBridge';
 import {
+  ADMIN_EMAIL,
+  archiveDiaryEntryInCloud,
   deleteDiaryEntryFromCloud,
   restoreDiaryEntryInCloud,
+  saveDiaryEntryToCloud,
   subscribeAllUserProfiles,
   subscribeAllUsersDiaryEntries,
+  syncSharedCopiesForEntry,
 } from '../services/firebase';
-import type { UserProfile, WorshipDiaryEntry } from '../types/diary';
+import type {
+  DriveUploadedFile,
+  UserProfile,
+  WorshipDiaryEntry,
+} from '../types/diary';
 import { formatReadableDate } from '../utils/format';
+import { DiaryEntryForm } from './DiaryEntryForm';
+import { DiaryPrintSheet } from './DiaryPrintSheet';
 
 interface UsersAdminPageProps {
   currentUser: User;
-  onInspectEntry: (entry: WorshipDiaryEntry) => void;
+  classifications: string[];
+  onSaveClassifications: (
+    nextList: string[],
+    selected: string,
+    mode: 'add' | 'edit' | 'remove'
+  ) => void;
+  onShareEntry: (entry: WorshipDiaryEntry) => void;
   onToast: (message: string) => void;
 }
 
 export function UsersAdminPage({
   currentUser,
-  onInspectEntry,
+  classifications,
+  onSaveClassifications,
+  onShareEntry,
   onToast,
 }: UsersAdminPageProps) {
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
@@ -40,6 +68,14 @@ export function UsersAdminPage({
   const [entrySearch, setEntrySearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Inline entry viewer state (stays inside Users tab — never jumps to Diary)
+  const [openedRef, setOpenedRef] = useState<{
+    ownerUid: string;
+    entryId: string;
+  } | null>(null);
+  const [draftEdit, setDraftEdit] = useState<WorshipDiaryEntry | null>(null);
+  const [hasDraftChanges, setHasDraftChanges] = useState(false);
 
   useEffect(() => {
     const unsubProfiles = subscribeAllUserProfiles(
@@ -147,24 +183,362 @@ export function UsersAdminPage({
     return prof ? prof.displayName || prof.email : 'Selected User';
   }, [selectedScope, profileMap]);
 
+  const getOwnerLabel = (entry: WorshipDiaryEntry): string => {
+    const ownerProfile = entry.ownerUid ? profileMap.get(entry.ownerUid) : undefined;
+    return (
+      ownerProfile?.displayName ||
+      ownerProfile?.email ||
+      entry.ownerName ||
+      entry.ownerEmail ||
+      'Member'
+    );
+  };
+
+  // Derive live original entry directly from real-time allEntries snapshot
+  const liveOpenedEntry = useMemo(() => {
+    if (!openedRef) return null;
+    return (
+      allEntries.find(
+        (e) =>
+          (e.ownerUid || currentUser.uid) === openedRef.ownerUid &&
+          e.id === openedRef.entryId
+      ) || null
+    );
+  }, [allEntries, openedRef, currentUser.uid]);
+
+  const activeEntry = draftEdit ?? liveOpenedEntry;
+  const isEditing = Boolean(draftEdit);
+
+  const openedIndex = useMemo(() => {
+    if (!openedRef) return -1;
+    return visibleEntries.findIndex(
+      (e) =>
+        (e.ownerUid || currentUser.uid) === openedRef.ownerUid &&
+        e.id === openedRef.entryId
+    );
+  }, [visibleEntries, openedRef, currentUser.uid]);
+
+  const canDiscardUnsaved = () => {
+    if (!hasDraftChanges) return true;
+    return window.confirm('You have unsaved changes. Leave this entry anyway?');
+  };
+
+  const openEntry = (entry: WorshipDiaryEntry) => {
+    if (!canDiscardUnsaved()) return;
+    setOpenedRef({
+      ownerUid: entry.ownerUid || currentUser.uid,
+      entryId: entry.id,
+    });
+    setDraftEdit(null);
+    setHasDraftChanges(false);
+  };
+
+  const closeViewer = () => {
+    if (!canDiscardUnsaved()) return;
+    setOpenedRef(null);
+    setDraftEdit(null);
+    setHasDraftChanges(false);
+  };
+
+  const stepEntry = (delta: -1 | 1) => {
+    const target = visibleEntries[openedIndex + delta];
+    if (!target) return;
+    openEntry(target);
+  };
+
+  const handleArchive = async (entry: WorshipDiaryEntry, closeAfter = false) => {
+    if (
+      !window.confirm(
+        `Delete "${entry.sermonTitle || 'this entry'}" (move to Archive Box)?`
+      )
+    ) {
+      return;
+    }
+    const ownerUid = entry.ownerUid || currentUser.uid;
+    const deletedAt = new Date().toISOString();
+    const archivedItem: WorshipDiaryEntry = {
+      ...entry,
+      deletedAt,
+      updatedAt: deletedAt,
+    };
+    await archiveDiaryEntryInCloud(ownerUid, archivedItem);
+    void syncSharedCopiesForEntry(ownerUid, archivedItem).catch(() => undefined);
+    if (
+      closeAfter ||
+      (openedRef &&
+        openedRef.ownerUid === ownerUid &&
+        openedRef.entryId === entry.id)
+    ) {
+      setOpenedRef(null);
+      setDraftEdit(null);
+      setHasDraftChanges(false);
+    }
+    onToast('Moved to Archive Box');
+  };
+
   const handleRestore = async (entry: WorshipDiaryEntry) => {
     const ownerUid = entry.ownerUid || currentUser.uid;
+    const restored: WorshipDiaryEntry = {
+      ...entry,
+      deletedAt: '',
+      updatedAt: new Date().toISOString(),
+    };
     await restoreDiaryEntryInCloud(ownerUid, entry);
+    void syncSharedCopiesForEntry(ownerUid, restored).catch(() => undefined);
     onToast('Entry restored');
   };
 
-  const handleDeleteForever = async (entry: WorshipDiaryEntry) => {
+  const handleDeleteForever = async (entry: WorshipDiaryEntry, closeAfter = false) => {
     if (
       !window.confirm(
-        `Permanently delete "${entry.sermonTitle || 'this entry'}"?`
+        `Permanently delete "${entry.sermonTitle || 'this entry'}"? This cannot be undone.`
       )
     ) {
       return;
     }
     const ownerUid = entry.ownerUid || currentUser.uid;
     await deleteDiaryEntryFromCloud(ownerUid, entry.id);
+    if (
+      closeAfter ||
+      (openedRef &&
+        openedRef.ownerUid === ownerUid &&
+        openedRef.entryId === entry.id)
+    ) {
+      setOpenedRef(null);
+      setDraftEdit(null);
+      setHasDraftChanges(false);
+    }
     onToast('Entry deleted permanently');
   };
+
+  const handleUpdateField = <K extends keyof WorshipDiaryEntry>(
+    key: K,
+    value: WorshipDiaryEntry[K]
+  ) => {
+    setDraftEdit((prev) => (prev ? { ...prev, [key]: value } : prev));
+    setHasDraftChanges(true);
+  };
+
+  const handleUpdatePrepSong = (index: 0 | 1 | 2 | 3, value: string) => {
+    const cleaned = value.replace(/[^\dA-Za-z-]/g, '');
+    setDraftEdit((prev) => {
+      if (!prev) return prev;
+      const next = [...prev.preparationSongs] as [string, string, string, string];
+      next[index] = cleaned;
+      return { ...prev, preparationSongs: next };
+    });
+    setHasDraftChanges(true);
+  };
+
+  const handleFileUploaded = (uploaded: DriveUploadedFile) => {
+    setDraftEdit((prev) =>
+      prev ? { ...prev, sermonFiles: [...prev.sermonFiles, uploaded] } : prev
+    );
+    setHasDraftChanges(true);
+  };
+
+  const handleRemoveFile = (fileId: string) => {
+    setDraftEdit((prev) =>
+      prev
+        ? { ...prev, sermonFiles: prev.sermonFiles.filter((f) => f.id !== fileId) }
+        : prev
+    );
+    setHasDraftChanges(true);
+  };
+
+  const handleSaveDraft = async () => {
+    if (!draftEdit) return;
+    const ownerUid = draftEdit.ownerUid || currentUser.uid;
+    const ownerEmail = (draftEdit.ownerEmail || '').toLowerCase();
+    const ownerName = draftEdit.ownerName || '';
+    const now = new Date().toISOString();
+    const recordToSave: WorshipDiaryEntry = {
+      ...draftEdit,
+      updatedAt: now,
+      ownerUid,
+      ownerEmail,
+      ownerName,
+    };
+
+    try {
+      await saveDiaryEntryToCloud(ownerUid, recordToSave, ownerEmail, ownerName);
+      void syncSharedCopiesForEntry(ownerUid, recordToSave).catch(() => undefined);
+
+      const docIsAdmin = ownerEmail === ADMIN_EMAIL;
+      void saveDiaryDocToAdminDrive(recordToSave, ownerEmail, docIsAdmin)
+        .then((docId) => {
+          if (!docId || docId === recordToSave.driveDocId) return;
+          const withDocId = { ...recordToSave, driveDocId: docId };
+          return saveDiaryEntryToCloud(
+            ownerUid,
+            withDocId,
+            ownerEmail,
+            ownerName
+          ).then(() => syncSharedCopiesForEntry(ownerUid, withDocId));
+        })
+        .catch(() => undefined);
+
+      setDraftEdit(null);
+      setHasDraftChanges(false);
+      onToast('Worship Diary saved');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to save entry.');
+    }
+  };
+
+  // Inline original entry viewer inside Users tab
+  if (openedRef && activeEntry) {
+    const ownerLabel = getOwnerLabel(activeEntry);
+    const hasPrev = openedIndex > 0;
+    const hasNext = openedIndex >= 0 && openedIndex < visibleEntries.length - 1;
+
+    return (
+      <div className="admin-users-wrap">
+        <div className="admin-viewer-toolbar no-print">
+          <div className="admin-viewer-left">
+            <button
+              type="button"
+              className="btn-secondary btn-xs"
+              onClick={closeViewer}
+            >
+              <ArrowLeft size={14} /> Back
+            </button>
+
+            <span className="shared-banner-label admin-viewer-owner">
+              <span className="live-sync-dot" aria-hidden="true" />
+              <Inbox size={14} /> by {ownerLabel}
+            </span>
+
+            {activeEntry.deletedAt && (
+              <span className="hidden-badge">Archived</span>
+            )}
+          </div>
+
+          <div className="admin-viewer-right">
+            {openedIndex >= 0 && visibleEntries.length > 1 && (
+              <div className="admin-viewer-nav">
+                <button
+                  type="button"
+                  className="btn-secondary btn-xs"
+                  disabled={!hasPrev}
+                  onClick={() => stepEntry(-1)}
+                  title="Previous entry"
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <span className="admin-viewer-pos">
+                  {openedIndex + 1} / {visibleEntries.length}
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary btn-xs"
+                  disabled={!hasNext}
+                  onClick={() => stepEntry(1)}
+                  title="Next entry"
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="btn-primary btn-xs"
+              onClick={() => void handleSaveDraft()}
+              disabled={!isEditing && !hasDraftChanges}
+            >
+              {isEditing || hasDraftChanges ? (
+                <>
+                  <Save size={14} /> Save
+                </>
+              ) : (
+                <>
+                  <Check size={14} /> Saved
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`btn-edit btn-xs ${isEditing ? 'btn-edit--active' : ''}`}
+              disabled={isEditing}
+              onClick={() => {
+                setDraftEdit(activeEntry);
+                setHasDraftChanges(false);
+                onToast('Edit mode enabled');
+              }}
+            >
+              <Pencil size={14} /> {isEditing ? 'Editing' : 'Edit'}
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary btn-xs"
+              onClick={() => onShareEntry(activeEntry)}
+              title="Share this original entry"
+            >
+              <Share2 size={14} /> <span className="hide-sm">Share</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary btn-xs"
+              onClick={() => window.print()}
+              title="Print or Save PDF (0.3 borders)"
+            >
+              <Printer size={14} /> <span className="hide-sm">PDF</span>
+            </button>
+
+            {activeEntry.deletedAt ? (
+              <>
+                <button
+                  type="button"
+                  className="btn-secondary btn-xs"
+                  onClick={() => void handleRestore(activeEntry)}
+                >
+                  <RotateCcw size={13} /> Restore
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-xs btn-danger-outline"
+                  onClick={() => void handleDeleteForever(activeEntry, true)}
+                >
+                  <Trash2 size={13} /> Delete Forever
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn-secondary btn-xs btn-danger-outline"
+                onClick={() => void handleArchive(activeEntry, true)}
+                title="Delete entry (move to Archive Box)"
+              >
+                <Trash2 size={13} /> Delete
+              </button>
+            )}
+          </div>
+        </div>
+
+        <DiaryEntryForm
+          form={activeEntry}
+          isEditing={isEditing}
+          isAdmin
+          classifications={classifications}
+          userEmail={currentUser.email}
+          onUpdateField={handleUpdateField}
+          onUpdatePreparationSong={handleUpdatePrepSong}
+          onFileUploaded={handleFileUploaded}
+          onRemoveFile={handleRemoveFile}
+          onSaveClassifications={(nextList, selected, mode) => {
+            onSaveClassifications(nextList, selected, mode);
+            handleUpdateField('classification', selected);
+          }}
+          onSubmit={() => void handleSaveDraft()}
+        />
+        <DiaryPrintSheet entry={activeEntry} />
+      </div>
+    );
+  }
 
   return (
     <div className="admin-users-wrap">
@@ -313,15 +687,7 @@ export function UsersAdminPage({
                 </div>
               ) : (
                 visibleEntries.map((entry) => {
-                  const ownerProfile = entry.ownerUid
-                    ? profileMap.get(entry.ownerUid)
-                    : undefined;
-                  const ownerLabel =
-                    ownerProfile?.displayName ||
-                    ownerProfile?.email ||
-                    entry.ownerName ||
-                    entry.ownerEmail ||
-                    'Member';
+                  const ownerLabel = getOwnerLabel(entry);
                   return (
                     <div
                       key={`${entry.ownerUid || 'u'}-${entry.id}`}
@@ -330,7 +696,7 @@ export function UsersAdminPage({
                       <button
                         type="button"
                         className="admin-entry-open-btn"
-                        onClick={() => onInspectEntry(entry)}
+                        onClick={() => openEntry(entry)}
                       >
                         <div className="recent-row-badges">
                           <span className="entry-badge">
@@ -339,9 +705,7 @@ export function UsersAdminPage({
                           <span className="entry-date">
                             <Calendar size={12} /> {formatReadableDate(entry.date)}
                           </span>
-                          <span className="owner-tag">
-                            by {ownerLabel}
-                          </span>
+                          <span className="owner-tag">by {ownerLabel}</span>
                           {entry.sermonFiles && entry.sermonFiles.length > 0 && (
                             <span className="entry-files-pill">
                               <Paperclip size={11} /> {entry.sermonFiles.length}{' '}
@@ -370,11 +734,11 @@ export function UsersAdminPage({
                         <button
                           type="button"
                           className="btn-secondary btn-xs"
-                          onClick={() => onInspectEntry(entry)}
+                          onClick={() => openEntry(entry)}
                         >
                           <Eye size={13} /> Open
                         </button>
-                        {boxFilter === 'archive' && (
+                        {boxFilter === 'archive' ? (
                           <>
                             <button
                               type="button"
@@ -393,6 +757,15 @@ export function UsersAdminPage({
                               <Trash2 size={14} />
                             </button>
                           </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="icon-btn icon-btn--danger"
+                            title="Delete entry (move to Archive Box)"
+                            onClick={() => void handleArchive(entry)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
                         )}
                       </div>
                     </div>
