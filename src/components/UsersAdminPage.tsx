@@ -4,6 +4,7 @@ import {
   Calendar,
   Eye,
   FolderOpen,
+  Paperclip,
   RotateCcw,
   Search,
   Trash2,
@@ -338,7 +339,15 @@ export function UsersAdminPage({
                           <span className="entry-date">
                             <Calendar size={12} /> {formatReadableDate(entry.date)}
                           </span>
-                          <span className="owner-tag">{ownerLabel}</span>
+                          <span className="owner-tag">
+                            by {ownerLabel}
+                          </span>
+                          {entry.sermonFiles && entry.sermonFiles.length > 0 && (
+                            <span className="entry-files-pill">
+                              <Paperclip size={11} /> {entry.sermonFiles.length}{' '}
+                              {entry.sermonFiles.length === 1 ? 'file' : 'files'}
+                            </span>
+                          )}
                           {entry.deletedAt && (
                             <span className="hidden-badge">Archived</span>
                           )}

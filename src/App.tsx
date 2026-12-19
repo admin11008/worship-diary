@@ -43,12 +43,13 @@ import {
   trashAdminDriveDoc,
 } from './services/driveBridge';
 import {
+  ADMIN_EMAIL,
+  addSharedLinkToMyShared,
   archiveDiaryEntryInCloud,
   auth,
   deleteDiaryEntryFromCloud,
   deletePostFromCloud,
   deleteSharedEntry,
-  fetchSharedLink,
   isAdminUser,
   isArchivedEntryExpired,
   isEntryOlderThan7Days,
@@ -62,8 +63,11 @@ import {
   subscribeBlockedStatus,
   subscribeClassifications,
   subscribePosts,
+  subscribeSharedLink,
   subscribeSharedWithMeEntries,
+  subscribeSingleDiaryEntry,
   subscribeUserDiaryEntries,
+  syncSharedCopiesForEntry,
   upsertUserProfile,
 } from './services/firebase';
 import {
@@ -76,6 +80,7 @@ import {
   DEFAULT_CLASSIFICATIONS,
   createEmptyEntry,
   type SharedEntryRecord,
+  type SharedLinkRecord,
   type WorshipDiaryEntry,
   type WorshipPost,
 } from './types/diary';
@@ -83,6 +88,12 @@ import { formatReadableDate } from './utils/format';
 import './App.css';
 
 type AppTab = 'home' | 'diary' | 'users' | 'settings';
+
+type ActiveViewContext =
+  | { kind: 'link'; linkId: string; record: SharedLinkRecord }
+  | { kind: 'shared'; shareId: string; ownerName: string; ownerEmail: string }
+  | { kind: 'admin-original'; ownerUid: string; ownerName: string; ownerEmail: string }
+  | null;
 
 const SEEN_POSTS_KEY = 'worship_seen_posts_v1';
 
@@ -131,9 +142,15 @@ export function App() {
 
   const [form, setForm] = useState<WorshipDiaryEntry>(() => createEmptyEntry());
   const [isEditing, setIsEditing] = useState<boolean>(true);
-  const [viewingSharedNotice, setViewingSharedNotice] = useState<string | null>(null);
+  const [activeViewContext, setActiveViewContext] = useState<ActiveViewContext>(null);
+  const [addingShareLink, setAddingShareLink] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
+  const pendingAddLinkRef = useRef<SharedLinkRecord | null>(null);
+  const activeViewContextRef = useRef<ActiveViewContext>(null);
+  useEffect(() => {
+    activeViewContextRef.current = activeViewContext;
+  }, [activeViewContext]);
 
   const [classificationMode, setClassificationMode] = useState<'none' | 'add' | 'edit'>(
     'none'
@@ -163,29 +180,29 @@ export function App() {
     saveClassifications(classifications);
   }, [classifications]);
 
-  // Handle ?share=<linkId> shared Worship Diary URL
+  // Handle ?share=<linkId> shared Worship Diary URL with live updates
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const shareId = params.get('share');
     if (!shareId) return;
 
-    void fetchSharedLink(shareId)
-      .then((record) => {
-        if (!record) {
+    let firstLoad = true;
+    const unsub = subscribeSharedLink(shareId, (record) => {
+      if (!record) {
+        if (firstLoad) {
           setIsShareLinkView(false);
-          return;
         }
-        setForm(record.entry);
-        setIsEditing(false);
-        setHasUnsavedChanges(false);
-        setViewingSharedNotice(
-          `Shared by ${record.ownerName || record.ownerEmail}`
-        );
-        setActiveTab('diary');
-      })
-      .catch(() => {
-        setIsShareLinkView(false);
-      });
+        firstLoad = false;
+        return;
+      }
+      firstLoad = false;
+      setForm(record.entry);
+      setIsEditing(false);
+      setHasUnsavedChanges(false);
+      setActiveViewContext({ kind: 'link', linkId: shareId, record });
+      setActiveTab('diary');
+    });
+    return unsub;
   }, []);
 
   useEffect(() => {
@@ -261,7 +278,21 @@ export function App() {
     });
 
     const unsubShared = user.email
-      ? subscribeSharedWithMeEntries(user.email, setSharedEntries)
+      ? subscribeSharedWithMeEntries(user.email, (items) => {
+          setSharedEntries(items);
+          const ctx = activeViewContextRef.current;
+          if (ctx?.kind === 'shared') {
+            const latest = items.find((s) => s.id === ctx.shareId);
+            if (latest) {
+              setForm((prev) =>
+                prev.id === latest.entry.id &&
+                prev.updatedAt === latest.entry.updatedAt
+                  ? prev
+                  : latest.entry
+              );
+            }
+          }
+        })
       : () => undefined;
 
     const unsubPosts = subscribePosts(isAdminUser(user), setPosts);
@@ -335,14 +366,53 @@ export function App() {
     [entries, isAdmin]
   );
 
+  // Keep Admin's open original user entry live-synced (including uploaded files)
+  useEffect(() => {
+    if (!isAdmin || activeViewContext?.kind !== 'admin-original') return;
+    if (isEditing || hasUnsavedChanges) return;
+    const { ownerUid } = activeViewContext;
+    const entryId = form.id;
+    return subscribeSingleDiaryEntry(ownerUid, entryId, (liveEntry) => {
+      if (!liveEntry) return;
+      setForm((prev) => {
+        if (prev.id !== liveEntry.id) return prev;
+        if (prev.updatedAt === liveEntry.updatedAt) return prev;
+        return liveEntry;
+      });
+    });
+  }, [isAdmin, activeViewContext, form.id, isEditing, hasUnsavedChanges]);
+
+  // Complete pending "Add to Shared" automatically right after sign-in
+  useEffect(() => {
+    if (!user || !pendingAddLinkRef.current) return;
+    const pending = pendingAddLinkRef.current;
+    pendingAddLinkRef.current = null;
+    if (pending.ownerUid === user.uid) return;
+    setAddingShareLink(true);
+    void addSharedLinkToMyShared(user, pending)
+      .then(() => {
+        showToast('Added to Shared With Me');
+      })
+      .catch(() => showToast('Failed to add to Shared With Me'))
+      .finally(() => setAddingShareLink(false));
+  }, [user, showToast]);
+
   const isExistingEntry = useMemo(
-    () => activeEntries.some((e) => e.id === form.id),
-    [activeEntries, form.id]
+    () =>
+      activeEntries.some((e) => e.id === form.id) ||
+      activeViewContext?.kind === 'admin-original',
+    [activeEntries, form.id, activeViewContext]
   );
+
+  const isViewingReadOnlyShared =
+    (activeViewContext?.kind === 'link' &&
+      (!user || (user.uid !== activeViewContext.record.ownerUid && !isAdmin))) ||
+    (activeViewContext?.kind === 'shared' && !isAdmin);
 
   // Silent 7-day edit/delete limit for regular users (Admin has no limit)
   const canModifyCurrentEntry =
-    isAdmin || !isExistingEntry || !isEntryOlderThan7Days(form);
+    !isViewingReadOnlyShared &&
+    (isAdmin || !isExistingEntry || !isEntryOlderThan7Days(form));
 
   const membersCount = useMemo(() => {
     return form.membersList
@@ -379,67 +449,87 @@ export function App() {
 
   const handleSave = () => {
     const now = new Date().toISOString();
+    const isAdminEditingOther =
+      isAdmin && Boolean(form.ownerUid) && form.ownerUid !== user?.uid;
+    const targetOwnerUid = isAdminEditingOther
+      ? form.ownerUid!
+      : user?.uid || form.ownerUid || '';
+    const targetOwnerEmail = (
+      isAdminEditingOther
+        ? form.ownerEmail || ''
+        : user?.email || form.ownerEmail || ''
+    ).toLowerCase();
+    const targetOwnerName = isAdminEditingOther
+      ? form.ownerName || ''
+      : user?.displayName || form.ownerName || '';
+
     const recordToSave: WorshipDiaryEntry = {
       ...form,
       updatedAt: now,
-      ownerUid: user?.uid || form.ownerUid,
-      ownerEmail: (user?.email || form.ownerEmail || '').toLowerCase(),
-      ownerName: user?.displayName || form.ownerName || '',
+      ownerUid: targetOwnerUid,
+      ownerEmail: targetOwnerEmail,
+      ownerName: targetOwnerName,
     };
 
-    setEntries((prev) => {
-      const exists = prev.some((item) => item.id === recordToSave.id);
-      if (exists) {
-        return prev.map((item) =>
-          item.id === recordToSave.id ? recordToSave : item
-        );
-      }
-      return [{ ...recordToSave, createdAt: now }, ...prev];
-    });
-
-    if (user) {
-      void saveDiaryEntryToCloud(
-        user.uid,
-        recordToSave,
-        user.email,
-        user.displayName
-      ).catch(() => undefined);
+    if (!isAdminEditingOther) {
+      setEntries((prev) => {
+        const exists = prev.some((item) => item.id === recordToSave.id);
+        if (exists) {
+          return prev.map((item) =>
+            item.id === recordToSave.id ? recordToSave : item
+          );
+        }
+        return [{ ...recordToSave, createdAt: now }, ...prev];
+      });
     }
 
-    // Silently sync formatted Google Doc (0.3" margins, Print PDF layout) to Worship Diary/<email>/
-    void saveDiaryDocToAdminDrive(
-      recordToSave,
-      recordToSave.ownerEmail || user?.email,
-      isAdmin
-    )
+    if (user && targetOwnerUid) {
+      void saveDiaryEntryToCloud(
+        targetOwnerUid,
+        recordToSave,
+        targetOwnerEmail,
+        targetOwnerName
+      )
+        .then(() => syncSharedCopiesForEntry(targetOwnerUid, recordToSave))
+        .catch(() => undefined);
+    }
+
+    const docIsAdmin = targetOwnerEmail === ADMIN_EMAIL;
+    // Silently sync formatted Google Doc (0.3" margins, Print PDF layout) to Worship Diary/<owner-email>/
+    void saveDiaryDocToAdminDrive(recordToSave, targetOwnerEmail, docIsAdmin)
       .then((docId) => {
         if (!docId || docId === recordToSave.driveDocId) return;
         const withDocId = { ...recordToSave, driveDocId: docId };
         setForm(withDocId);
-        setEntries((prev) =>
-          prev.map((item) => (item.id === withDocId.id ? withDocId : item))
-        );
-        if (user) {
+        if (!isAdminEditingOther) {
+          setEntries((prev) =>
+            prev.map((item) => (item.id === withDocId.id ? withDocId : item))
+          );
+        }
+        if (user && targetOwnerUid) {
           void saveDiaryEntryToCloud(
-            user.uid,
+            targetOwnerUid,
             withDocId,
-            user.email,
-            user.displayName
-          ).catch(() => undefined);
+            targetOwnerEmail,
+            targetOwnerName
+          )
+            .then(() => syncSharedCopiesForEntry(targetOwnerUid, withDocId))
+            .catch(() => undefined);
         }
       })
       .catch(() => undefined);
 
     setForm(recordToSave);
     setIsEditing(false);
-    setViewingSharedNotice(null);
+    if (!isAdminEditingOther) {
+      setActiveViewContext(null);
+    }
     setHasUnsavedChanges(false);
     showToast('Worship Diary saved');
   };
 
   const handleEdit = () => {
     setIsEditing(true);
-    setViewingSharedNotice(null);
     showToast('Edit mode enabled');
   };
 
@@ -454,7 +544,7 @@ export function App() {
     fresh.classification = classifications[0] || fresh.classification;
     setForm(fresh);
     setIsEditing(true);
-    setViewingSharedNotice(null);
+    setActiveViewContext(null);
     setHasUnsavedChanges(false);
     setClassificationMode('none');
     setActiveTab('diary');
@@ -510,13 +600,35 @@ export function App() {
       .catch(() => showToast('Failed to remove classification'));
   };
 
-  const handleSelectEntry = (entry: WorshipDiaryEntry, notice?: string) => {
+  const handleSelectEntry = (
+    entry: WorshipDiaryEntry,
+    context: ActiveViewContext = null
+  ) => {
     setForm(entry);
     setIsEditing(false);
-    setViewingSharedNotice(notice || null);
+    setActiveViewContext(context);
     setHasUnsavedChanges(false);
     setClassificationMode('none');
     setActiveTab('diary');
+  };
+
+  const handleAddLinkToShared = async (record: SharedLinkRecord) => {
+    if (!user) {
+      pendingAddLinkRef.current = record;
+      setAuthModalOpen(true);
+      return;
+    }
+    setAddingShareLink(true);
+    try {
+      await addSharedLinkToMyShared(user, record);
+      showToast('Added to Shared With Me');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to add to Shared With Me'
+      );
+    } finally {
+      setAddingShareLink(false);
+    }
   };
 
   const handleDeleteEntry = (id: string) => {
@@ -536,7 +648,10 @@ export function App() {
       prev.map((item) => (item.id === id ? archivedItem : item))
     );
     if (user) {
-      void archiveDiaryEntryInCloud(user.uid, archivedItem).catch(() => undefined);
+      const targetUid = archivedItem.ownerUid || user.uid;
+      void archiveDiaryEntryInCloud(targetUid, archivedItem)
+        .then(() => syncSharedCopiesForEntry(targetUid, archivedItem))
+        .catch(() => undefined);
     }
     if (form.id === id) {
       const fresh = createEmptyEntry();
@@ -559,7 +674,10 @@ export function App() {
       prev.map((item) => (item.id === entry.id ? restored : item))
     );
     if (user) {
-      void restoreDiaryEntryInCloud(user.uid, entry).catch(() => undefined);
+      const targetUid = restored.ownerUid || user.uid;
+      void restoreDiaryEntryInCloud(targetUid, entry)
+        .then(() => syncSharedCopiesForEntry(targetUid, restored))
+        .catch(() => undefined);
     }
     showToast('Entry restored');
   };
@@ -584,6 +702,9 @@ export function App() {
 
   const handleDeleteShared = (shareId: string) => {
     setSharedEntries((prev) => prev.filter((item) => item.id !== shareId));
+    if (activeViewContext?.kind === 'shared' && activeViewContext.shareId === shareId) {
+      setActiveViewContext(null);
+    }
     void deleteSharedEntry(shareId).catch(() => undefined);
     showToast('Removed from Shared');
   };
@@ -907,7 +1028,7 @@ export function App() {
                   )}
                 </button>
 
-                {isExistingEntry && (
+                {isExistingEntry && !isViewingReadOnlyShared && (
                   <button
                     type="button"
                     className="btn-secondary"
@@ -971,33 +1092,61 @@ export function App() {
 
         {resolvedTab === 'diary' && (
           <>
-            {viewingSharedNotice && (
-              <div className="shared-view-banner no-print">
-                <span>
-                  <Inbox size={15} /> Viewing {viewingSharedNotice}
-                </span>
-                <button
-                  type="button"
-                  className="btn-secondary btn-xs"
-                  onClick={() => {
-                    const copyEntry: WorshipDiaryEntry = {
-                      ...form,
-                      id: crypto.randomUUID(),
-                      driveDocId: undefined,
-                      createdAt: new Date().toISOString(),
-                      updatedAt: new Date().toISOString(),
-                    };
-                    setForm(copyEntry);
-                    setViewingSharedNotice(null);
-                    setIsEditing(true);
-                    setHasUnsavedChanges(true);
-                    showToast('Copied into your editable Diary');
-                  }}
-                >
-                  Save Copy to My Diary
-                </button>
-              </div>
-            )}
+            {activeViewContext && (() => {
+              const ctxOwnerLabel =
+                activeViewContext.kind === 'link'
+                  ? activeViewContext.record.ownerName ||
+                    activeViewContext.record.ownerEmail ||
+                    'User'
+                  : activeViewContext.ownerName ||
+                    activeViewContext.ownerEmail ||
+                    'User';
+              const linkAlreadyAdded =
+                activeViewContext.kind === 'link' &&
+                sharedEntries.some(
+                  (s) =>
+                    s.sourceLinkId === activeViewContext.linkId ||
+                    (s.ownerUid === activeViewContext.record.ownerUid &&
+                      s.entryId === activeViewContext.record.entryId)
+                );
+              const isLinkOwner =
+                activeViewContext.kind === 'link' &&
+                Boolean(user) &&
+                user?.uid === activeViewContext.record.ownerUid;
+
+              return (
+                <div className="shared-view-banner no-print">
+                  <span className="shared-banner-label">
+                    <span className="live-sync-dot" aria-hidden="true" />
+                    <Inbox size={15} /> by {ctxOwnerLabel}
+                  </span>
+
+                  {activeViewContext.kind === 'link' && !isLinkOwner && (
+                    linkAlreadyAdded ? (
+                      <button
+                        type="button"
+                        className="btn-secondary btn-xs"
+                        onClick={() => setSharedDrawerOpen(true)}
+                      >
+                        <Check size={14} /> In Shared
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-primary btn-xs"
+                        disabled={addingShareLink}
+                        onClick={() =>
+                          void handleAddLinkToShared(activeViewContext.record)
+                        }
+                      >
+                        <Plus size={14} />
+                        {addingShareLink ? 'Adding...' : 'Add to Shared'}
+                      </button>
+                    )
+                  )}
+                </div>
+              );
+            })()}
 
             <form
               className={`diary-sheet ${!isEditing ? 'diary-sheet--locked' : ''}`}
@@ -1346,8 +1495,12 @@ export function App() {
                   <SermonAudioUploader
                     files={form.sermonFiles}
                     disabled={!isEditing}
-                    ownerEmail={user?.email || form.ownerEmail}
-                    isAdmin={isAdmin}
+                    ownerEmail={form.ownerEmail || user?.email}
+                    isAdmin={
+                      form.ownerEmail
+                        ? form.ownerEmail.toLowerCase() === ADMIN_EMAIL
+                        : isAdmin
+                    }
                     onFileUploaded={(uploaded) => {
                       setForm((prev) => ({
                         ...prev,
@@ -1420,14 +1573,19 @@ export function App() {
         {resolvedTab === 'users' && isAdmin && user && (
           <UsersAdminPage
             currentUser={user}
-            onInspectEntry={(entry) =>
-              handleSelectEntry(
-                entry,
-                entry.ownerEmail
-                  ? `Entry by ${entry.ownerName || entry.ownerEmail}`
-                  : 'User Entry'
-              )
-            }
+            onInspectEntry={(entry) => {
+              const ownerUid = entry.ownerUid || user.uid;
+              if (ownerUid === user.uid) {
+                handleSelectEntry(entry, null);
+              } else {
+                handleSelectEntry(entry, {
+                  kind: 'admin-original',
+                  ownerUid,
+                  ownerName: entry.ownerName || '',
+                  ownerEmail: entry.ownerEmail || '',
+                });
+              }
+            }}
             onToast={showToast}
           />
         )}
@@ -1518,8 +1676,13 @@ export function App() {
         open={sharedDrawerOpen}
         items={sharedEntries}
         onClose={() => setSharedDrawerOpen(false)}
-        onOpenSharedEntry={(entry) =>
-          handleSelectEntry(entry, 'Shared Worship Entry')
+        onOpenSharedEntry={(record) =>
+          handleSelectEntry(record.entry, {
+            kind: 'shared',
+            shareId: record.id,
+            ownerName: record.ownerName || '',
+            ownerEmail: record.ownerEmail || '',
+          })
         }
         onDeleteShared={handleDeleteShared}
       />

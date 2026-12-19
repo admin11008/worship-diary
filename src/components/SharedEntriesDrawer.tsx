@@ -1,12 +1,12 @@
-import { Calendar, Inbox, Trash2, X } from 'lucide-react';
-import type { SharedEntryRecord, WorshipDiaryEntry } from '../types/diary';
+import { Calendar, Inbox, Paperclip, Trash2, X } from 'lucide-react';
+import type { SharedEntryRecord } from '../types/diary';
 import { formatReadableDate } from '../utils/format';
 
 interface SharedEntriesDrawerProps {
   open: boolean;
   items: SharedEntryRecord[];
   onClose: () => void;
-  onOpenSharedEntry: (entry: WorshipDiaryEntry) => void;
+  onOpenSharedEntry: (record: SharedEntryRecord) => void;
   onDeleteShared: (shareId: string) => void;
 }
 
@@ -28,8 +28,8 @@ export function SharedEntriesDrawer({
       >
         <div className="drawer-header">
           <div>
-            <h2>Shared ({items.length})</h2>
-            <p className="drawer-sub">Worship Diary entries shared with your Gmail</p>
+            <h2>Shared With Me ({items.length})</h2>
+            <p className="drawer-sub">Live original entries shared with you</p>
           </div>
           <button
             type="button"
@@ -45,7 +45,7 @@ export function SharedEntriesDrawer({
           {items.length === 0 ? (
             <div className="drawer-empty">
               <Inbox size={24} className="accent-icon" />
-              <p>Nothing shared with your Gmail yet.</p>
+              <p>Nothing in Shared With Me yet.</p>
             </div>
           ) : (
             items.map((item) => (
@@ -54,7 +54,7 @@ export function SharedEntriesDrawer({
                   type="button"
                   className="entry-card-btn"
                   onClick={() => {
-                    onOpenSharedEntry(item.entry);
+                    onOpenSharedEntry(item);
                     onClose();
                   }}
                 >
@@ -69,8 +69,14 @@ export function SharedEntriesDrawer({
                   <div className="entry-title">
                     {item.entry.sermonTitle || 'Untitled Sermon'}
                   </div>
-                  <div className="entry-people">
-                    Shared by {item.ownerName || item.ownerEmail}
+                  <div className="entry-people shared-entry-meta">
+                    <span>by {item.ownerName || item.ownerEmail}</span>
+                    {item.entry.sermonFiles && item.entry.sermonFiles.length > 0 && (
+                      <span className="entry-files-pill">
+                        <Paperclip size={11} /> {item.entry.sermonFiles.length}{' '}
+                        {item.entry.sermonFiles.length === 1 ? 'file' : 'files'}
+                      </span>
+                    )}
                   </div>
                 </button>
                 <button

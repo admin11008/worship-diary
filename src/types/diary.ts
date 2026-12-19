@@ -77,6 +77,7 @@ export interface SharedEntryRecord {
   ownerName: string;
   recipientEmail: string;
   sharedAt: string;
+  sourceLinkId?: string;
   entry: WorshipDiaryEntry;
 }
 

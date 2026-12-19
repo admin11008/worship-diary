@@ -304,20 +304,33 @@ export async function fetchAllUsersDiaryEntries(): Promise<WorshipDiaryEntry[]> 
   return items;
 }
 
+export function getShareLinkId(entryId: string, ownerUid: string): string {
+  return `${entryId}-${ownerUid.slice(0, 8)}`;
+}
+
 export async function createOrUpdateShareLink(
   user: User,
   entry: WorshipDiaryEntry
 ): Promise<string> {
   if (!db) throw new Error('Sign in required to create a share link.');
-  const linkId = `${entry.id}-${user.uid.slice(0, 8)}`;
+  const ownerUid = isAdminUser(user) && entry.ownerUid ? entry.ownerUid : user.uid;
+  const ownerEmail =
+    isAdminUser(user) && entry.ownerEmail
+      ? entry.ownerEmail.toLowerCase()
+      : (user.email || '').toLowerCase();
+  const ownerName =
+    isAdminUser(user) && entry.ownerName
+      ? entry.ownerName
+      : user.displayName || user.email || 'Worship Member';
+  const linkId = getShareLinkId(entry.id, ownerUid);
   const payload: SharedLinkRecord = {
     id: linkId,
     entryId: entry.id,
-    ownerUid: user.uid,
-    ownerEmail: (user.email || '').toLowerCase(),
-    ownerName: user.displayName || user.email || 'Worship Member',
+    ownerUid,
+    ownerEmail,
+    ownerName,
     sharedAt: new Date().toISOString(),
-    entry,
+    entry: { ...entry, ownerUid, ownerEmail, ownerName },
   };
   await setDoc(doc(db, 'sharedLinks', linkId), payload);
   return linkId;
@@ -329,6 +342,120 @@ export async function fetchSharedLink(
   if (!db) return null;
   const snap = await getDoc(doc(db, 'sharedLinks', linkId));
   return snap.exists() ? (snap.data() as SharedLinkRecord) : null;
+}
+
+export function subscribeSharedLink(
+  linkId: string,
+  onData: (record: SharedLinkRecord | null) => void
+): Unsubscribe {
+  if (!db || !linkId) return () => undefined;
+  return onSnapshot(
+    doc(db, 'sharedLinks', linkId),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as SharedLinkRecord) : null);
+    },
+    () => undefined
+  );
+}
+
+export function subscribeSingleDiaryEntry(
+  ownerUid: string,
+  entryId: string,
+  onData: (entry: WorshipDiaryEntry | null) => void
+): Unsubscribe {
+  if (!db || !ownerUid || !entryId) return () => undefined;
+  return onSnapshot(
+    doc(db, 'users', ownerUid, 'diaryEntries', entryId),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const data = snap.data() as WorshipDiaryEntry;
+      onData({ ...data, ownerUid: data.ownerUid || ownerUid });
+    },
+    () => undefined
+  );
+}
+
+export async function addSharedLinkToMyShared(
+  user: User,
+  linkRecord: SharedLinkRecord
+): Promise<string> {
+  if (!db) throw new Error('Sign in required to add to Shared.');
+  const email = (user.email || '').trim().toLowerCase();
+  if (!email) throw new Error('Your account does not have a Gmail address.');
+
+  const shareId = `${linkRecord.id}__${user.uid}`;
+  const record: SharedEntryRecord = {
+    id: shareId,
+    entryId: linkRecord.entryId,
+    ownerUid: linkRecord.ownerUid,
+    ownerEmail: linkRecord.ownerEmail,
+    ownerName: linkRecord.ownerName,
+    recipientEmail: email,
+    sharedAt: new Date().toISOString(),
+    sourceLinkId: linkRecord.id,
+    entry: linkRecord.entry,
+  };
+  await setDoc(doc(db, 'sharedEntries', shareId), record);
+  return shareId;
+}
+
+export async function syncSharedCopiesForEntry(
+  ownerUid: string,
+  entry: WorshipDiaryEntry
+): Promise<void> {
+  if (!db || !ownerUid || !entry.id) return;
+  const firestore = db;
+  const cleanEntry: WorshipDiaryEntry = {
+    ...entry,
+    ownerUid,
+    ownerEmail: (entry.ownerEmail || '').toLowerCase(),
+  };
+
+  // 1. Update existing sharedLinks doc (if this entry has been shared by link)
+  const linkId = getShareLinkId(entry.id, ownerUid);
+  try {
+    const linkRef = doc(firestore, 'sharedLinks', linkId);
+    const linkSnap = await getDoc(linkRef);
+    if (linkSnap.exists()) {
+      await setDoc(linkRef, { entry: cleanEntry }, { merge: true });
+    }
+  } catch {
+    // Ignore if no link doc or permission issue
+  }
+
+  // 2. Update all existing sharedEntries docs for this owner + entryId (single-field query)
+  try {
+    const q = query(
+      collection(firestore, 'sharedEntries'),
+      where('ownerUid', '==', ownerUid)
+    );
+    const snap = await getDocs(q);
+    const updates: Promise<void>[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as SharedEntryRecord;
+      if (data.entryId === entry.id) {
+        updates.push(
+          setDoc(
+            doc(firestore, 'sharedEntries', docSnap.id),
+            {
+              entry: cleanEntry,
+              ownerName: cleanEntry.ownerName || data.ownerName,
+              ownerEmail: cleanEntry.ownerEmail || data.ownerEmail,
+            },
+            { merge: true }
+          )
+        );
+      }
+    });
+    if (updates.length > 0) {
+      await Promise.all(updates);
+    }
+  } catch {
+    // Ignore transient sync error
+  }
 }
 
 export async function shareEntryWithEmails(
@@ -349,19 +476,30 @@ export async function shareEntryWithEmails(
     throw new Error('Please enter at least one valid Gmail address.');
   }
 
+  const ownerUid = isAdminUser(user) && entry.ownerUid ? entry.ownerUid : user.uid;
+  const ownerEmail =
+    isAdminUser(user) && entry.ownerEmail
+      ? entry.ownerEmail.toLowerCase()
+      : (user.email || '').toLowerCase();
+  const ownerName =
+    isAdminUser(user) && entry.ownerName
+      ? entry.ownerName
+      : user.displayName || user.email || 'Worship Member';
   const now = new Date().toISOString();
+
   await Promise.all(
     cleanEmails.map((recipientEmail) => {
-      const shareId = crypto.randomUUID();
+      const emailKey = recipientEmail.replace(/[^a-z0-9]/g, '_');
+      const shareId = `${getShareLinkId(entry.id, ownerUid)}__mail_${emailKey}`;
       const record: SharedEntryRecord = {
         id: shareId,
         entryId: entry.id,
-        ownerUid: user.uid,
-        ownerEmail: (user.email || '').toLowerCase(),
-        ownerName: user.displayName || user.email || 'Worship Member',
+        ownerUid,
+        ownerEmail,
+        ownerName,
         recipientEmail,
         sharedAt: now,
-        entry,
+        entry: { ...entry, ownerUid, ownerEmail, ownerName },
       };
       return setDoc(doc(firestore, 'sharedEntries', shareId), record);
     })

@@ -69,28 +69,31 @@ service cloud.firestore {
     //   - ownerEmail: string (optional, 0..320 chars)
     //   - ownerName: string (optional, 0..200 chars)
     //
-    // Collection: sharedEntries/{shareId} (Share via Gmail)
+    // Collection: sharedEntries/{shareId} (Share via Gmail / Added from Share Link)
     // Document ID: {shareId}
     // Access: Owner, recipient (matching auth email), or Admin can read/delete;
-    //         Owner can create; Updates denied.
+    //         Owner, Admin, or recipient copying a verified sharedLinks/{sourceLinkId}
+    //         document (matching auth email) can create;
+    //         Owner or Admin can update (immutable ownerUid, entryId, recipientEmail for non-admin).
     // Fields (from src/types/diary.ts -> SharedEntryRecord):
     //   - id: string (optional, 0..128 chars)
     //   - entryId: string (optional, 0..128 chars)
-    //   - ownerUid: string (required, must equal auth.uid, 1..128 chars)
+    //   - ownerUid: string (required, 1..128 chars; caller identity enforced in rule)
     //   - ownerEmail: string (optional, 0..320 chars)
     //   - ownerName: string (optional, 0..200 chars)
     //   - recipientEmail: string (required, 4..200 chars)
     //   - sharedAt: string (optional, 0..64 chars)
+    //   - sourceLinkId: string (optional, 0..160 chars)
     //   - entry: WorshipDiaryEntry map (required)
     //
     // Collection: sharedLinks/{linkId} (Share via Link)
     // Document ID: {linkId} (unguessable random token)
     // Access: Anyone can get by exact linkId; Owner or Admin can list/delete;
-    //         Owner can create/update (ownerUid immutable on update).
+    //         Owner or Admin can create/update (ownerUid immutable on update for non-admin).
     // Fields (from src/types/diary.ts -> SharedLinkRecord):
     //   - id: string (optional, 0..128 chars)
     //   - entryId: string (optional, 0..128 chars)
-    //   - ownerUid: string (required, immutable, must equal auth.uid, 1..128 chars)
+    //   - ownerUid: string (required, immutable for non-admin, 1..128 chars)
     //   - ownerEmail: string (optional, 0..320 chars)
     //   - ownerName: string (optional, 0..200 chars)
     //   - sharedAt: string (optional, 0..64 chars)
@@ -332,13 +335,14 @@ service cloud.firestore {
                'ownerName',
                'recipientEmail',
                'sharedAt',
+               'sourceLinkId',
                'entry'
              ]) &&
              (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
              (!('entryId' in data) || (data.entryId is string && data.entryId.size() <= 128)) &&
              'ownerUid' in data &&
              data.ownerUid is string &&
-             data.ownerUid == request.auth.uid &&
+             data.ownerUid.size() > 0 &&
              data.ownerUid.size() <= 128 &&
              (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 320)) &&
              (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 200)) &&
@@ -347,8 +351,28 @@ service cloud.firestore {
              data.recipientEmail.size() > 3 &&
              data.recipientEmail.size() <= 200 &&
              (!('sharedAt' in data) || (data.sharedAt is string && data.sharedAt.size() <= 64)) &&
+             (!('sourceLinkId' in data) || (data.sourceLinkId is string && data.sourceLinkId.size() <= 160)) &&
              'entry' in data &&
              isValidDiaryEntryData(data.entry);
+    }
+
+    function matchesSharedLinkData(data, linkData) {
+      return data.ownerUid == linkData.ownerUid &&
+             ((!('entryId' in linkData) && !('entryId' in data)) || ('entryId' in linkData && 'entryId' in data && data.entryId == linkData.entryId)) &&
+             ((!('ownerEmail' in linkData) && !('ownerEmail' in data)) || ('ownerEmail' in linkData && 'ownerEmail' in data && data.ownerEmail == linkData.ownerEmail)) &&
+             ((!('ownerName' in linkData) && !('ownerName' in data)) || ('ownerName' in linkData && 'ownerName' in data && data.ownerName == linkData.ownerName)) &&
+             data.entry == linkData.entry;
+    }
+
+    function isValidSharedEntryFromLink(data) {
+      return hasAuthEmail() &&
+             data.recipientEmail == request.auth.token.email.lower() &&
+             'sourceLinkId' in data &&
+             data.sourceLinkId is string &&
+             data.sourceLinkId.size() > 0 &&
+             data.sourceLinkId.size() <= 160 &&
+             exists(/databases/$(database)/documents/sharedLinks/$(data.sourceLinkId)) &&
+             matchesSharedLinkData(data, get(/databases/$(database)/documents/sharedLinks/$(data.sourceLinkId)).data);
     }
 
     function isValidSharedLink(data) {
@@ -365,7 +389,7 @@ service cloud.firestore {
              (!('entryId' in data) || (data.entryId is string && data.entryId.size() <= 128)) &&
              'ownerUid' in data &&
              data.ownerUid is string &&
-             data.ownerUid == request.auth.uid &&
+             data.ownerUid.size() > 0 &&
              data.ownerUid.size() <= 128 &&
              (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 320)) &&
              (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 200)) &&
@@ -528,8 +552,24 @@ service cloud.firestore {
       allow read: if isSharedEntryParticipantOrAdmin(resource.data);
       allow create: if isAuthenticated() &&
                        isNotBlocked() &&
-                       isValidSharedEntry(request.resource.data);
-      allow update: if false;
+                       isValidSharedEntry(request.resource.data) &&
+                       (
+                         isAdmin() ||
+                         request.resource.data.ownerUid == request.auth.uid ||
+                         isValidSharedEntryFromLink(request.resource.data)
+                       );
+      allow update: if isAuthenticated() &&
+                       isValidSharedEntry(request.resource.data) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isNotBlocked() &&
+                           resource.data.ownerUid == request.auth.uid &&
+                           request.resource.data.ownerUid == resource.data.ownerUid &&
+                           (!('entryId' in resource.data) || ('entryId' in request.resource.data && request.resource.data.entryId == resource.data.entryId)) &&
+                           request.resource.data.recipientEmail == resource.data.recipientEmail
+                         )
+                       );
       allow delete: if isSharedEntryParticipantOrAdmin(resource.data);
     }
 
@@ -538,14 +578,19 @@ service cloud.firestore {
       allow list: if isAuthenticated() &&
                      (isAdmin() || (isNotBlocked() && resource.data.ownerUid == request.auth.uid));
       allow create: if isAuthenticated() &&
-                       isNotBlocked() &&
-                       isValidSharedLink(request.resource.data);
+                       isValidSharedLink(request.resource.data) &&
+                       (isAdmin() || (isNotBlocked() && request.resource.data.ownerUid == request.auth.uid));
       allow update: if isAuthenticated() &&
-                       isNotBlocked() &&
-                       resource.data.ownerUid == request.auth.uid &&
-                       request.resource.data.ownerUid == resource.data.ownerUid &&
-                       (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
-                       isValidSharedLink(request.resource.data);
+                       isValidSharedLink(request.resource.data) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isNotBlocked() &&
+                           resource.data.ownerUid == request.auth.uid &&
+                           request.resource.data.ownerUid == resource.data.ownerUid &&
+                           (!('id' in resource.data) || request.resource.data.id == resource.data.id)
+                         )
+                       );
       allow delete: if isAuthenticated() &&
                        (isAdmin() || (isNotBlocked() && resource.data.ownerUid == request.auth.uid));
     }
